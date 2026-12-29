@@ -1,0 +1,6 @@
+{
+  "name": "FolioIQ",
+  "description": "Smart PDF management platform with folders, native PDF preview, search, sharing, trash recovery, and Gemini-powered document summaries and Q&A.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

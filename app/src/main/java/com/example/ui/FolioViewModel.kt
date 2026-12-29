@@ -1,0 +1,639 @@
+package com.example.ui
+
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.core.FormatUtils
+import com.example.core.PdfStorageManager
+import com.example.core.friendlyFirestoreMessage
+import com.example.data.AiDocumentRepository
+import com.example.data.AiDocumentResult
+import com.example.data.AiResultType
+import com.example.data.AppDestination
+import com.example.data.CategorySuggestion
+import com.example.data.ChatMessage
+import com.example.data.DocumentShare
+import com.example.data.FolioRepository
+import com.example.data.Folder
+import com.example.data.PdfDocument
+import com.example.data.SharePermission
+import com.example.data.SortField
+import com.example.data.ThemeMode
+import com.example.data.ThemePreferences
+import com.example.data.UiState
+import com.example.data.UserProfile
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.Date
+
+sealed interface AiStreamState {
+    data object Idle : AiStreamState
+    data object Loading : AiStreamState
+    data class Streaming(val text: String, val label: String) : AiStreamState
+    data class Success(val text: String, val modelName: String) : AiStreamState
+    data class Error(val message: String) : AiStreamState
+}
+
+data class UploadProgress(
+    val active: Boolean = false,
+    val currentFile: String = "",
+    val completedCount: Int = 0,
+    val totalCount: Int = 0
+)
+
+data class CreatedShareDialogState(
+    val filename: String,
+    val shareLink: String,
+    val rawToken: String,
+    val permission: SharePermission,
+    val expiresLabel: String
+)
+
+private const val TAG = "FolioViewModel"
+private const val STOP_TIMEOUT_MS = 5_000L
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class FolioViewModel(
+    private val repository: FolioRepository,
+    private val aiRepository: AiDocumentRepository,
+    val pdfStorageManager: PdfStorageManager,
+    private val themePreferences: ThemePreferences,
+    val currentUserId: String,
+    userDisplayName: String,
+    userEmail: String,
+    userPhotoUrl: String?
+) : ViewModel() {
+
+    private val _destination = MutableStateFlow(AppDestination.DASHBOARD)
+    val destination: StateFlow<AppDestination> = _destination.asStateFlow()
+
+    private val _activeFolderId = MutableStateFlow<String?>(null)
+    val activeFolderId: StateFlow<String?> = _activeFolderId.asStateFlow()
+
+    private val _viewerDocId = MutableStateFlow<String?>(null)
+    val viewerDocId: StateFlow<String?> = _viewerDocId.asStateFlow()
+
+    private val _aiDocId = MutableStateFlow<String?>(null)
+    val aiDocId: StateFlow<String?> = _aiDocId.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _selectedCategory = MutableStateFlow<String?>(null)
+    val selectedCategory: StateFlow<String?> = _selectedCategory.asStateFlow()
+
+    private val _sortField = MutableStateFlow(SortField.UPDATED_DESC)
+    val sortField: StateFlow<SortField> = _sortField.asStateFlow()
+
+    private val _isGridView = MutableStateFlow(false)
+    val isGridView: StateFlow<Boolean> = _isGridView.asStateFlow()
+
+    private val _duplicatesOnly = MutableStateFlow(false)
+    val duplicatesOnly: StateFlow<Boolean> = _duplicatesOnly.asStateFlow()
+
+    private val _uploadProgress = MutableStateFlow(UploadProgress())
+    val uploadProgress: StateFlow<UploadProgress> = _uploadProgress.asStateFlow()
+
+    private val _summaryState = MutableStateFlow<AiStreamState>(AiStreamState.Idle)
+    val summaryState: StateFlow<AiStreamState> = _summaryState.asStateFlow()
+
+    private val _chatStreamState = MutableStateFlow<AiStreamState>(AiStreamState.Idle)
+    val chatStreamState: StateFlow<AiStreamState> = _chatStreamState.asStateFlow()
+
+    private val _categoryState = MutableStateFlow<UiState<CategorySuggestion?>>(UiState.Success(null))
+    val categoryState: StateFlow<UiState<CategorySuggestion?>> = _categoryState.asStateFlow()
+
+    private val _createdShare = MutableStateFlow<CreatedShareDialogState?>(null)
+    val createdShare: StateFlow<CreatedShareDialogState?> = _createdShare.asStateFlow()
+
+    private val _snackbars = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val snackbars: SharedFlow<String> = _snackbars.asSharedFlow()
+
+    private var uploadJob: Job? = null
+    private var summaryJob: Job? = null
+    private var chatJob: Job? = null
+    private var categorizeJob: Job? = null
+
+    val profileState: StateFlow<UiState<UserProfile?>> =
+        repository.observeProfile(currentUserId)
+            .toUiState("Failed to load profile")
+
+    val foldersState: StateFlow<UiState<List<Folder>>> =
+        repository.observeFolders(currentUserId)
+            .toUiState("Failed to load folders")
+
+    val documentsState: StateFlow<UiState<List<PdfDocument>>> =
+        repository.observeDocuments(currentUserId)
+            .toUiState("Failed to load documents")
+
+    val sharesState: StateFlow<UiState<List<DocumentShare>>> =
+        repository.observeShares(currentUserId)
+            .toUiState("Failed to load shares")
+
+    val activeAiResults: StateFlow<UiState<List<AiDocumentResult>>> =
+        _aiDocId.flatMapLatest { docId ->
+            if (docId.isNullOrBlank()) flowOf(emptyList())
+            else repository.observeAiResults(currentUserId, docId)
+        }.toUiState("Failed to load saved AI results")
+
+    val activeChatMessages: StateFlow<UiState<List<ChatMessage>>> =
+        _aiDocId.flatMapLatest { docId ->
+            if (docId.isNullOrBlank()) flowOf(emptyList())
+            else repository.observeChatMessages(currentUserId, docId)
+        }.toUiState("Failed to load chat history")
+
+    init {
+        viewModelScope.launch {
+            repository.ensureUserProfile(
+                displayName = userDisplayName,
+                email = userEmail,
+                photoUrl = userPhotoUrl,
+                defaultThemeMode = ThemeMode.SYSTEM
+            )
+        }
+    }
+
+    private fun <T> Flow<T>.toUiState(fallbackError: String): StateFlow<UiState<T>> =
+        this.map<T, UiState<T>> { UiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, fallbackError, rootError)
+                emit(UiState.Error(friendlyFirestoreMessage(rootError, fallbackError)))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                initialValue = UiState.Loading
+            )
+
+    // --- Navigation ---
+
+    fun navigateTo(dest: AppDestination) {
+        _destination.value = dest
+        _viewerDocId.value = null
+        _aiDocId.value = null
+    }
+
+    fun openFolder(folderId: String?) {
+        _activeFolderId.value = folderId
+        _destination.value = AppDestination.FOLDERS
+    }
+
+    fun openPdfViewer(doc: PdfDocument) {
+        _viewerDocId.value = doc.id
+        _aiDocId.value = null
+        viewModelScope.launch {
+            repository.markDocumentOpened(doc.id)
+        }
+    }
+
+    fun closePdfViewer() {
+        _viewerDocId.value = null
+    }
+
+    fun openAiAssistant(doc: PdfDocument) {
+        if (_aiDocId.value != doc.id) {
+            summaryJob?.cancel()
+            chatJob?.cancel()
+            categorizeJob?.cancel()
+            _summaryState.value = AiStreamState.Idle
+            _chatStreamState.value = AiStreamState.Idle
+            _categoryState.value = UiState.Success(null)
+        }
+        _aiDocId.value = doc.id
+    }
+
+    fun closeAiAssistant() {
+        _aiDocId.value = null
+    }
+
+    // --- Search / Filter / View ---
+
+    fun setSearchQuery(q: String) { _searchQuery.value = q }
+    fun setSelectedCategory(cat: String?) { _selectedCategory.value = cat }
+    fun setSortField(sort: SortField) { _sortField.value = sort }
+    fun toggleGridView() { _isGridView.value = !_isGridView.value }
+    fun toggleDuplicatesOnly() { _duplicatesOnly.value = !_duplicatesOnly.value }
+
+    // --- Upload PDFs ---
+
+    fun uploadPdfs(uris: List<Uri>, targetFolderId: String? = null) {
+        if (uris.isEmpty()) return
+        uploadJob?.cancel()
+        val maxMb = (profileState.value as? UiState.Success)?.data?.maxUploadMb ?: 25L
+        val maxBytes = maxMb * 1024L * 1024L
+        val existingHashes = (documentsState.value as? UiState.Success)?.data
+            ?.filter { !it.trashed && !it.sha256Hash.isNullOrBlank() }
+            ?.mapNotNull { it.sha256Hash }
+            ?.toSet()
+            .orEmpty()
+
+        uploadJob = viewModelScope.launch {
+            var successCount = 0
+            var duplicateCount = 0
+            val errors = mutableListOf<String>()
+
+            uris.forEachIndexed { idx, uri ->
+                _uploadProgress.value = UploadProgress(
+                    active = true,
+                    currentFile = "Validating PDF ${idx + 1} of ${uris.size}...",
+                    completedCount = idx,
+                    totalCount = uris.size
+                )
+                val importedResult = pdfStorageManager.importPdf(uri, maxBytes)
+                importedResult.fold(
+                    onSuccess = { imported ->
+                        if (imported.sha256Hash in existingHashes) duplicateCount++
+                        _uploadProgress.value = UploadProgress(
+                            active = true,
+                            currentFile = "Saving ${imported.filename}...",
+                            completedCount = idx,
+                            totalCount = uris.size
+                        )
+                        val recordResult = repository.createDocumentRecord(imported, targetFolderId)
+                        recordResult.fold(
+                            onSuccess = { successCount++ },
+                            onFailure = { err ->
+                                pdfStorageManager.deleteLocalFile(imported.localFileName)
+                                errors.add(err.localizedMessage ?: "Failed to save ${imported.filename}")
+                            }
+                        )
+                    },
+                    onFailure = { err ->
+                        errors.add(err.localizedMessage ?: "Invalid PDF file")
+                    }
+                )
+            }
+
+            _uploadProgress.value = UploadProgress(active = false)
+            when {
+                successCount > 0 && duplicateCount > 0 && errors.isEmpty() ->
+                    _snackbars.tryEmit("Uploaded $successCount PDF(s) · $duplicateCount duplicate detected")
+                successCount > 0 && errors.isEmpty() ->
+                    _snackbars.tryEmit("Uploaded $successCount PDF${if (successCount == 1) "" else "s"} successfully")
+                successCount > 0 ->
+                    _snackbars.tryEmit("Uploaded $successCount PDF(s); ${errors.size} failed: ${errors.first()}")
+                errors.isNotEmpty() ->
+                    _snackbars.tryEmit(errors.first())
+            }
+        }
+    }
+
+    fun cancelUpload() {
+        uploadJob?.cancel()
+        uploadJob = null
+        _uploadProgress.value = UploadProgress(active = false)
+        _snackbars.tryEmit("Upload cancelled")
+    }
+
+    // --- Folder Actions ---
+
+    fun createFolder(name: String, parentFolderId: String?, colorHex: String?) {
+        viewModelScope.launch {
+            repository.createFolder(name, parentFolderId, colorHex).fold(
+                onSuccess = { _snackbars.tryEmit("Folder created") },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not create folder")) }
+            )
+        }
+    }
+
+    fun renameFolder(folderId: String, newName: String) {
+        viewModelScope.launch {
+            repository.renameFolder(folderId, newName).fold(
+                onSuccess = { _snackbars.tryEmit("Folder renamed") },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not rename folder")) }
+            )
+        }
+    }
+
+    fun deleteFolder(folder: Folder, moveDocsToTrash: Boolean) {
+        val allDocs = (documentsState.value as? UiState.Success)?.data.orEmpty()
+        val allFolders = (foldersState.value as? UiState.Success)?.data.orEmpty()
+        val containedDocs = allDocs.filter { it.folderId == folder.id }
+        val childFolders = allFolders.filter { it.parentFolderId == folder.id }
+        viewModelScope.launch {
+            repository.deleteFolderWithStrategy(folder.id, moveDocsToTrash, containedDocs, childFolders).fold(
+                onSuccess = {
+                    if (_activeFolderId.value == folder.id) _activeFolderId.value = folder.parentFolderId
+                    val action = if (moveDocsToTrash) "moved to Trash" else "moved to root"
+                    _snackbars.tryEmit("Folder deleted · ${containedDocs.size} file(s) $action")
+                },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not delete folder")) }
+            )
+        }
+    }
+
+    // --- Document Actions ---
+
+    fun renameDocument(doc: PdfDocument, newName: String) {
+        val safeName = FormatUtils.sanitizePdfFilename(newName)
+        viewModelScope.launch {
+            repository.renameDocument(doc.id, safeName).fold(
+                onSuccess = { _snackbars.tryEmit("Renamed to $safeName") },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not rename file")) }
+            )
+        }
+    }
+
+    fun moveDocument(doc: PdfDocument, targetFolderId: String?) {
+        viewModelScope.launch {
+            repository.moveDocumentToFolder(doc.id, targetFolderId).fold(
+                onSuccess = { _snackbars.tryEmit("Document moved") },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not move document")) }
+            )
+        }
+    }
+
+    fun updateDocumentMetadata(doc: PdfDocument, description: String?, tags: List<String>, category: String?) {
+        viewModelScope.launch {
+            repository.updateDocumentMetadata(doc.id, description, tags, category).fold(
+                onSuccess = { _snackbars.tryEmit("Details updated") },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not save details")) }
+            )
+        }
+    }
+
+    fun toggleStar(doc: PdfDocument) {
+        viewModelScope.launch {
+            repository.toggleStarred(doc.id, !doc.starred).fold(
+                onSuccess = {
+                    _snackbars.tryEmit(if (!doc.starred) "Added to Starred" else "Removed from Starred")
+                },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not update favorite")) }
+            )
+        }
+    }
+
+    fun moveToTrash(doc: PdfDocument) {
+        viewModelScope.launch {
+            repository.moveToTrash(doc.id).fold(
+                onSuccess = {
+                    if (_viewerDocId.value == doc.id) _viewerDocId.value = null
+                    _snackbars.tryEmit("Moved '${doc.filename}' to Trash")
+                },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not move to Trash")) }
+            )
+        }
+    }
+
+    fun restoreFromTrash(doc: PdfDocument) {
+        viewModelScope.launch {
+            repository.restoreFromTrash(doc.id).fold(
+                onSuccess = { _snackbars.tryEmit("Restored '${doc.filename}'") },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not restore document")) }
+            )
+        }
+    }
+
+    fun permanentlyDelete(doc: PdfDocument) {
+        viewModelScope.launch {
+            repository.permanentlyDeleteDocument(doc.id).fold(
+                onSuccess = {
+                    pdfStorageManager.deleteLocalFile(doc.localFilePath)
+                    _snackbars.tryEmit("Permanently deleted '${doc.filename}'")
+                },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not delete document")) }
+            )
+        }
+    }
+
+    fun emptyTrash() {
+        val trashed = (documentsState.value as? UiState.Success)?.data?.filter { it.trashed }.orEmpty()
+        if (trashed.isEmpty()) return
+        viewModelScope.launch {
+            var count = 0
+            trashed.forEach { doc ->
+                if (repository.permanentlyDeleteDocument(doc.id).isSuccess) {
+                    pdfStorageManager.deleteLocalFile(doc.localFilePath)
+                    count++
+                }
+            }
+            _snackbars.tryEmit("Permanently deleted $count file(s)")
+        }
+    }
+
+    fun exportPdf(doc: PdfDocument, destinationUri: Uri) {
+        viewModelScope.launch {
+            pdfStorageManager.exportPdfToUri(doc.localFilePath, destinationUri).fold(
+                onSuccess = { _snackbars.tryEmit("Exported '${doc.filename}'") },
+                onFailure = { _snackbars.tryEmit(it.localizedMessage ?: "Export failed") }
+            )
+        }
+    }
+
+    // --- Sharing ---
+
+    fun createShareLink(
+        doc: PdfDocument,
+        recipientEmail: String?,
+        permission: SharePermission,
+        expirationDays: Int?
+    ) {
+        val (rawToken, tokenHash) = FormatUtils.generateShareToken()
+        val expiresAt = expirationDays?.let { days ->
+            Timestamp(Date(System.currentTimeMillis() + days * 86_400_000L))
+        }
+        val expiresLabel = if (expirationDays == null) "Never expires" else "Expires in $expirationDays day(s)"
+        val shareLink = "https://folioiq.app/s/$rawToken"
+
+        viewModelScope.launch {
+            repository.createShare(doc, recipientEmail, permission, tokenHash, expiresAt).fold(
+                onSuccess = {
+                    _createdShare.value = CreatedShareDialogState(
+                        filename = doc.filename,
+                        shareLink = shareLink,
+                        rawToken = rawToken,
+                        permission = permission,
+                        expiresLabel = expiresLabel
+                    )
+                },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not create share link")) }
+            )
+        }
+    }
+
+    fun dismissCreatedShare() {
+        _createdShare.value = null
+    }
+
+    fun revokeShare(share: DocumentShare) {
+        viewModelScope.launch {
+            repository.revokeShare(share.id).fold(
+                onSuccess = { _snackbars.tryEmit("Share access revoked") },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not revoke link")) }
+            )
+        }
+    }
+
+    fun deleteShare(share: DocumentShare) {
+        viewModelScope.launch {
+            repository.deleteShare(share.id).fold(
+                onSuccess = { _snackbars.tryEmit("Share record removed") },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not remove share")) }
+            )
+        }
+    }
+
+    // --- AI Document Intelligence ---
+
+    fun generateSummary(doc: PdfDocument, detailed: Boolean) {
+        summaryJob?.cancel()
+        summaryJob = viewModelScope.launch {
+            _summaryState.value = AiStreamState.Loading
+            val result = aiRepository.streamSummary(doc, detailed) { partial ->
+                if (_aiDocId.value == doc.id) {
+                    _summaryState.value = AiStreamState.Streaming(
+                        text = partial,
+                        label = if (detailed) "Detailed analysis" else "Executive summary"
+                    )
+                }
+            }
+            result.fold(
+                onSuccess = { (summaryText, modelName) ->
+                    if (_aiDocId.value == doc.id) {
+                        _summaryState.value = AiStreamState.Success(summaryText, modelName)
+                    }
+                    repository.saveAiResult(
+                        docId = doc.id,
+                        resultType = if (detailed) AiResultType.SUMMARY_DETAILED else AiResultType.SUMMARY_SHORT,
+                        content = summaryText,
+                        modelName = modelName
+                    )
+                },
+                onFailure = { err ->
+                    if (_aiDocId.value == doc.id) {
+                        _summaryState.value = AiStreamState.Error(
+                            err.localizedMessage ?: "Failed to summarize this PDF."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun sendChatQuestion(doc: PdfDocument, question: String) {
+        val clean = question.trim()
+        if (clean.isEmpty()) return
+        chatJob?.cancel()
+        val prior = (activeChatMessages.value as? UiState.Success)?.data.orEmpty()
+        chatJob = viewModelScope.launch {
+            _chatStreamState.value = AiStreamState.Loading
+            repository.saveChatMessage(doc.id, "USER", clean)
+            val answerResult = aiRepository.streamChatAnswer(doc, prior, clean) { partial ->
+                if (_aiDocId.value == doc.id) {
+                    _chatStreamState.value = AiStreamState.Streaming(partial, "Answering from PDF...")
+                }
+            }
+            answerResult.fold(
+                onSuccess = { answer ->
+                    if (_aiDocId.value == doc.id) {
+                        _chatStreamState.value = AiStreamState.Idle
+                    }
+                    repository.saveChatMessage(doc.id, "MODEL", answer.text, answer.pageRefs)
+                },
+                onFailure = { err ->
+                    if (_aiDocId.value == doc.id) {
+                        _chatStreamState.value = AiStreamState.Error(
+                            err.localizedMessage ?: "Could not answer question."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun clearChat(doc: PdfDocument) {
+        chatJob?.cancel()
+        _chatStreamState.value = AiStreamState.Idle
+        viewModelScope.launch {
+            repository.clearChatHistory(doc.id).fold(
+                onSuccess = { _snackbars.tryEmit("Conversation cleared") },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not clear chat")) }
+            )
+        }
+    }
+
+    fun runCategorization(doc: PdfDocument) {
+        categorizeJob?.cancel()
+        categorizeJob = viewModelScope.launch {
+            _categoryState.value = UiState.Loading
+            aiRepository.suggestCategory(doc).fold(
+                onSuccess = { suggestion ->
+                    if (_aiDocId.value == doc.id) {
+                        _categoryState.value = UiState.Success(suggestion)
+                    }
+                    repository.saveAiResult(
+                        docId = doc.id,
+                        resultType = AiResultType.CATEGORY,
+                        content = "${suggestion.category} (${suggestion.confidence}): ${suggestion.rationale}",
+                        modelName = suggestion.modelName
+                    )
+                },
+                onFailure = { err ->
+                    if (_aiDocId.value == doc.id) {
+                        _categoryState.value = UiState.Error(
+                            err.localizedMessage ?: "Could not categorize document."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun acceptSuggestedCategory(doc: PdfDocument, suggestion: CategorySuggestion) {
+        viewModelScope.launch {
+            val mergedTags = (doc.tags + suggestion.suggestedTags).distinct().take(15)
+            repository.updateDocumentMetadata(doc.id, doc.description, mergedTags, suggestion.category).fold(
+                onSuccess = {
+                    _categoryState.value = UiState.Success(null)
+                    _snackbars.tryEmit("Applied '${suggestion.category}' and ${suggestion.suggestedTags.size} tags")
+                },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not apply category")) }
+            )
+        }
+    }
+
+    fun dismissSuggestedCategory() {
+        _categoryState.value = UiState.Success(null)
+    }
+
+    // --- Settings ---
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            themePreferences.setThemeMode(mode)
+            repository.updateProfilePreferences(themeMode = mode)
+        }
+    }
+
+    fun setMaxUploadMb(mb: Long) {
+        viewModelScope.launch {
+            repository.updateProfilePreferences(maxUploadMb = mb).fold(
+                onSuccess = { _snackbars.tryEmit("Max upload size set to $mb MB") },
+                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not save setting")) }
+            )
+        }
+    }
+}

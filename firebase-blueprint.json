@@ -1,0 +1,134 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile and workspace preferences stored under /users/{userId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching path wildcard." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "email": { "type": "string", "description": "User email address (private PII, owner-only)." },
+        "photoUrl": { "type": "string", "description": "Optional Google profile photo URL." },
+        "themeMode": { "type": "string", "enum": ["SYSTEM", "LIGHT", "DARK"], "description": "Preferred UI theme." },
+        "maxUploadMb": { "type": "integer", "description": "Configurable max PDF upload size in MB (5..50)." },
+        "storageQuotaBytes": { "type": "integer", "description": "Workspace storage quota in bytes." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "displayName", "email", "themeMode", "maxUploadMb", "storageQuotaBytes", "createdAt", "updatedAt"]
+    },
+    "Folder": {
+      "title": "Folder",
+      "description": "Hierarchical folder under /users/{userId}/folders/{folderId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "name": { "type": "string", "description": "Folder display name (1..80 chars)." },
+        "parentFolderId": { "type": "string", "description": "Optional parent folder document ID for nesting." },
+        "colorHex": { "type": "string", "description": "Optional accent color hex (#RRGGBB)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "name", "createdAt", "updatedAt"]
+    },
+    "PdfDocument": {
+      "title": "PdfDocument",
+      "description": "PDF document metadata (no raw binary bytes) stored under /users/{userId}/documents/{docId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "filename": { "type": "string", "description": "Display filename (1..180 chars)." },
+        "storageKey": { "type": "string", "description": "Unique object identifier key." },
+        "localFilePath": { "type": "string", "description": "Optional app-private file name/path on uploading device." },
+        "fileSizeBytes": { "type": "integer", "description": "File size in bytes." },
+        "pageCount": { "type": "integer", "description": "Total PDF pages." },
+        "mimeType": { "type": "string", "enum": ["application/pdf"], "description": "Validated MIME type." },
+        "folderId": { "type": "string", "description": "Optional containing folder ID." },
+        "description": { "type": "string", "description": "Optional user notes/description (<=500 chars)." },
+        "tags": { "type": "array", "description": "Up to 15 short string tags." },
+        "category": { "type": "string", "description": "Assigned document category." },
+        "suggestedCategory": { "type": "string", "description": "AI-suggested category pending user review." },
+        "starred": { "type": "boolean", "description": "Whether document is starred." },
+        "trashed": { "type": "boolean", "description": "Whether document is in Trash." },
+        "trashedAt": { "type": "string", "format": "date-time", "description": "Optional timestamp when moved to Trash." },
+        "sha256Hash": { "type": "string", "description": "Optional SHA-256 hex digest for duplicate detection." },
+        "lastOpenedAt": { "type": "string", "format": "date-time", "description": "Optional timestamp when last opened." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "filename", "storageKey", "fileSizeBytes", "pageCount", "mimeType", "tags", "starred", "trashed", "createdAt", "updatedAt"]
+    },
+    "AiDocumentResult": {
+      "title": "AiDocumentResult",
+      "description": "Cached Gemini analysis result under /users/{userId}/documents/{docId}/aiResults/{resultId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "documentId": { "type": "string", "description": "Parent document ID." },
+        "resultType": { "type": "string", "enum": ["SUMMARY_SHORT", "SUMMARY_DETAILED", "CATEGORY"], "description": "Type of AI output." },
+        "content": { "type": "string", "description": "Generated summary or category rationale." },
+        "modelName": { "type": "string", "description": "Model ID used to generate the result." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." }
+      },
+      "required": ["userId", "documentId", "resultType", "content", "modelName", "createdAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Persistent Chat-with-PDF message under /users/{userId}/documents/{docId}/chatMessages/{messageId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "documentId": { "type": "string", "description": "Parent document ID." },
+        "role": { "type": "string", "enum": ["USER", "MODEL"], "description": "Message author role." },
+        "text": { "type": "string", "description": "Message text content." },
+        "pageRefs": { "type": "array", "description": "Optional cited page references (<=20)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." }
+      },
+      "required": ["userId", "documentId", "role", "text", "pageRefs", "createdAt"]
+    },
+    "DocumentShare": {
+      "title": "DocumentShare",
+      "description": "Token-hashed document share link record under /users/{userId}/shares/{shareId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "documentId": { "type": "string", "description": "Shared document ID." },
+        "documentFilename": { "type": "string", "description": "Snapshot filename for share list display." },
+        "recipientEmail": { "type": "string", "description": "Optional intended recipient email." },
+        "permission": { "type": "string", "enum": ["VIEW_ONLY", "DOWNLOAD"], "description": "Share access permission." },
+        "tokenHash": { "type": "string", "description": "SHA-256 hex hash of the share token." },
+        "revoked": { "type": "boolean", "description": "Whether access has been revoked." },
+        "expiresAt": { "type": "string", "format": "date-time", "description": "Optional expiration timestamp." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "documentId", "documentFilename", "permission", "tokenHash", "revoked", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile and workspace preferences."
+    },
+    "/users/{userId}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/Folder" },
+      "description": "Owner-only folder hierarchy."
+    },
+    "/users/{userId}/documents/{docId}": {
+      "schema": { "$ref": "#/entities/PdfDocument" },
+      "description": "Owner-only PDF document metadata."
+    },
+    "/users/{userId}/documents/{docId}/aiResults/{resultId}": {
+      "schema": { "$ref": "#/entities/AiDocumentResult" },
+      "description": "Owner-only cached Gemini analysis results for a PDF."
+    },
+    "/users/{userId}/documents/{docId}/chatMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Owner-only Chat-with-PDF conversation messages."
+    },
+    "/users/{userId}/shares/{shareId}": {
+      "schema": { "$ref": "#/entities/DocumentShare" },
+      "description": "Owner-only document sharing records with hashed tokens."
+    }
+  }
+}

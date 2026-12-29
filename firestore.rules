@@ -1,0 +1,256 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isPastOrNowTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalBoundedString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalTimestamp(data, key) {
+      return !(key in data) || (data[key] is timestamp && data[key] <= request.time);
+    }
+
+    function isOptionalFutureOrAnyTimestamp(data, key) {
+      return !(key in data) || data[key] is timestamp;
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.userId == userId &&
+             isBoundedString(data.displayName, 1, 120) &&
+             isBoundedString(data.email, 3, 200) &&
+             isOptionalBoundedString(data, 'photoUrl', 1000) &&
+             data.themeMode in ['SYSTEM', 'LIGHT', 'DARK'] &&
+             data.maxUploadMb is int && data.maxUploadMb >= 5 && data.maxUploadMb <= 50 &&
+             data.storageQuotaBytes is int && data.storageQuotaBytes >= 10485760 && data.storageQuotaBytes <= 10737418240 &&
+             isPastOrNowTimestamp(data.createdAt) &&
+             isPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidFolder(data, userId) {
+      return data.userId == userId &&
+             isBoundedString(data.name, 1, 80) &&
+             (!( 'parentFolderId' in data ) || isValidId(data.parentFolderId)) &&
+             isOptionalBoundedString(data, 'colorHex', 16) &&
+             isPastOrNowTimestamp(data.createdAt) &&
+             isPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidPdfDocument(data, userId) {
+      return data.userId == userId &&
+             isBoundedString(data.filename, 1, 180) &&
+             isBoundedString(data.storageKey, 1, 200) &&
+             isOptionalBoundedString(data, 'localFilePath', 400) &&
+             data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 104857600 &&
+             data.pageCount is int && data.pageCount >= 0 && data.pageCount <= 50000 &&
+             data.mimeType == 'application/pdf' &&
+             (!( 'folderId' in data ) || isValidId(data.folderId)) &&
+             isOptionalBoundedString(data, 'description', 500) &&
+             data.tags is list && data.tags.size() <= 15 &&
+             (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 40)) &&
+             isOptionalBoundedString(data, 'category', 40) &&
+             isOptionalBoundedString(data, 'suggestedCategory', 40) &&
+             data.starred is bool &&
+             data.trashed is bool &&
+             isOptionalTimestamp(data, 'trashedAt') &&
+             isOptionalBoundedString(data, 'sha256Hash', 64) &&
+             isOptionalTimestamp(data, 'lastOpenedAt') &&
+             isPastOrNowTimestamp(data.createdAt) &&
+             isPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidAiDocumentResult(data, userId, docId) {
+      return data.userId == userId &&
+             data.documentId == docId &&
+             data.resultType in ['SUMMARY_SHORT', 'SUMMARY_DETAILED', 'CATEGORY'] &&
+             isBoundedString(data.content, 1, 40000) &&
+             isBoundedString(data.modelName, 1, 80) &&
+             isPastOrNowTimestamp(data.createdAt);
+    }
+
+    function isValidChatMessage(data, userId, docId) {
+      return data.userId == userId &&
+             data.documentId == docId &&
+             data.role in ['USER', 'MODEL'] &&
+             isBoundedString(data.text, 1, 20000) &&
+             data.pageRefs is list && data.pageRefs.size() <= 20 &&
+             (data.pageRefs.size() == 0 || (data.pageRefs[0] is string && data.pageRefs[0].size() <= 20)) &&
+             isPastOrNowTimestamp(data.createdAt);
+    }
+
+    function isValidDocumentShare(data, userId) {
+      return data.userId == userId &&
+             isValidId(data.documentId) &&
+             isBoundedString(data.documentFilename, 1, 180) &&
+             isOptionalBoundedString(data, 'recipientEmail', 200) &&
+             data.permission in ['VIEW_ONLY', 'DOWNLOAD'] &&
+             isBoundedString(data.tokenHash, 32, 128) &&
+             data.revoked is bool &&
+             isOptionalFutureOrAnyTimestamp(data, 'expiresAt') &&
+             isPastOrNowTimestamp(data.createdAt) &&
+             isPastOrNowTimestamp(data.updatedAt);
+    }
+
+    // --- /users/{userId} ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'email', 'themeMode', 'maxUploadMb', 'storageQuotaBytes', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'themeMode', 'maxUploadMb', 'storageQuotaBytes', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'themeMode', 'maxUploadMb', 'storageQuotaBytes', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // --- /users/{userId}/folders/{folderId} ---
+      match /folders/{folderId} {
+        allow get: if isOwner(userId) && isValidId(folderId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(folderId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'parentFolderId', 'colorHex', 'createdAt', 'updatedAt']) &&
+                         isValidFolder(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(folderId) &&
+                         isValidFolder(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'parentFolderId', 'colorHex', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(folderId);
+      }
+
+      // --- /users/{userId}/documents/{docId} ---
+      match /documents/{docId} {
+        allow get: if isOwner(userId) && isValidId(docId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(docId) &&
+                         incoming().keys().hasAll(['userId', 'filename', 'storageKey', 'fileSizeBytes', 'pageCount', 'mimeType', 'tags', 'starred', 'trashed', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'filename', 'storageKey', 'localFilePath', 'fileSizeBytes', 'pageCount', 'mimeType', 'folderId', 'description', 'tags', 'category', 'suggestedCategory', 'starred', 'trashed', 'trashedAt', 'sha256Hash', 'lastOpenedAt', 'createdAt', 'updatedAt']) &&
+                         isValidPdfDocument(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(docId) &&
+                         isValidPdfDocument(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().storageKey == existing().storageKey &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           // Action: Edit metadata / organize / rename / tags / category
+                           incoming().diff(existing()).affectedKeys().hasOnly(['filename', 'folderId', 'description', 'tags', 'category', 'suggestedCategory', 'localFilePath', 'pageCount', 'fileSizeBytes', 'sha256Hash', 'updatedAt']) ||
+                           // Action: Star / unstar toggle
+                           incoming().diff(existing()).affectedKeys().hasOnly(['starred', 'updatedAt']) ||
+                           // Action: Move to trash / restore
+                           incoming().diff(existing()).affectedKeys().hasOnly(['trashed', 'trashedAt', 'folderId', 'updatedAt']) ||
+                           // Action: Mark opened
+                           incoming().diff(existing()).affectedKeys().hasOnly(['lastOpenedAt', 'updatedAt'])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(docId);
+
+        // --- /users/{userId}/documents/{docId}/aiResults/{resultId} ---
+        match /aiResults/{resultId} {
+          allow get: if isOwner(userId) && isValidId(docId) && isValidId(resultId);
+          allow list: if isOwner(userId) && isValidId(docId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(docId) &&
+                           isValidId(resultId) &&
+                           incoming().keys().hasAll(['userId', 'documentId', 'resultType', 'content', 'modelName', 'createdAt']) &&
+                           incoming().keys().hasOnly(['userId', 'documentId', 'resultType', 'content', 'modelName', 'createdAt']) &&
+                           isValidAiDocumentResult(incoming(), userId, docId);
+
+          allow update: if false;
+          allow delete: if isOwner(userId) && isValidId(docId) && isValidId(resultId);
+        }
+
+        // --- /users/{userId}/documents/{docId}/chatMessages/{messageId} ---
+        match /chatMessages/{messageId} {
+          allow get: if isOwner(userId) && isValidId(docId) && isValidId(messageId);
+          allow list: if isOwner(userId) && isValidId(docId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(docId) &&
+                           isValidId(messageId) &&
+                           incoming().keys().hasAll(['userId', 'documentId', 'role', 'text', 'pageRefs', 'createdAt']) &&
+                           incoming().keys().hasOnly(['userId', 'documentId', 'role', 'text', 'pageRefs', 'createdAt']) &&
+                           isValidChatMessage(incoming(), userId, docId);
+
+          allow update: if false;
+          allow delete: if isOwner(userId) && isValidId(docId) && isValidId(messageId);
+        }
+      }
+
+      // --- /users/{userId}/shares/{shareId} ---
+      match /shares/{shareId} {
+        allow get: if isOwner(userId) && isValidId(shareId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(shareId) &&
+                         incoming().keys().hasAll(['userId', 'documentId', 'documentFilename', 'permission', 'tokenHash', 'revoked', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'documentId', 'documentFilename', 'recipientEmail', 'permission', 'tokenHash', 'revoked', 'expiresAt', 'createdAt', 'updatedAt']) &&
+                         isValidDocumentShare(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(shareId) &&
+                         isValidDocumentShare(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().documentId == existing().documentId &&
+                         incoming().tokenHash == existing().tokenHash &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'permission', 'expiresAt', 'recipientEmail', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(shareId);
+      }
+    }
+  }
+}
