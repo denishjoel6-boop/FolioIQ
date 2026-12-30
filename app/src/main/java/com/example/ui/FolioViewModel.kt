@@ -1,10 +1,14 @@
 package com.example.ui
 
+import android.app.PendingIntent
+import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.DriveAuthResult
 import com.example.core.FormatUtils
+import com.example.core.GoogleDriveAuthManager
 import com.example.core.PdfStorageManager
 import com.example.core.friendlyFirestoreMessage
 import com.example.data.AiDocumentRepository
@@ -14,7 +18,10 @@ import com.example.data.AppDestination
 import com.example.data.CategorySuggestion
 import com.example.data.ChatMessage
 import com.example.data.DocumentShare
+import com.example.data.DriveAuthExpiredException
+import com.example.data.DriveSyncState
 import com.example.data.FolioRepository
+import com.example.data.GoogleDriveSyncRepository
 import com.example.data.Folder
 import com.example.data.PdfDocument
 import com.example.data.SharePermission
@@ -73,6 +80,18 @@ data class SnackbarMessage(
     val onAction: (() -> Unit)? = null
 )
 
+enum class CloudConnectionState {
+    UNKNOWN, CONNECTED, DISCONNECTED
+}
+
+data class CloudDownloadProgress(
+    val active: Boolean = false,
+    val docId: String? = null,
+    val filename: String = "",
+    val bytesRead: Long = 0L,
+    val totalBytes: Long = -1L
+)
+
 private const val TAG = "FolioViewModel"
 private const val STOP_TIMEOUT_MS = 5_000L
 
@@ -81,6 +100,8 @@ class FolioViewModel(
     private val repository: FolioRepository,
     private val aiRepository: AiDocumentRepository,
     val pdfStorageManager: PdfStorageManager,
+    private val driveAuthManager: GoogleDriveAuthManager,
+    private val driveSyncRepository: GoogleDriveSyncRepository,
     private val themePreferences: ThemePreferences,
     val currentUserId: String,
     userDisplayName: String,
@@ -133,7 +154,22 @@ class FolioViewModel(
     private val _snackbars = MutableSharedFlow<SnackbarMessage>(extraBufferCapacity = 8)
     val snackbars: SharedFlow<SnackbarMessage> = _snackbars.asSharedFlow()
 
+    private val _cloudConnectionState = MutableStateFlow(CloudConnectionState.UNKNOWN)
+    val cloudConnectionState: StateFlow<CloudConnectionState> = _cloudConnectionState.asStateFlow()
+
+    private val _cloudDownloadProgress = MutableStateFlow(CloudDownloadProgress())
+    val cloudDownloadProgress: StateFlow<CloudDownloadProgress> = _cloudDownloadProgress.asStateFlow()
+
+    private val _isBulkSyncing = MutableStateFlow(false)
+    val isBulkSyncing: StateFlow<Boolean> = _isBulkSyncing.asStateFlow()
+
+    private val _pendingDriveResolution = MutableSharedFlow<PendingIntent>(extraBufferCapacity = 4)
+    val pendingDriveResolution: SharedFlow<PendingIntent> = _pendingDriveResolution.asSharedFlow()
+
     private val deletingDocIds = mutableSetOf<String>()
+    private val syncingDocIds = mutableSetOf<String>()
+    private var pendingDriveAction: (() -> Unit)? = null
+    private var downloadJob: Job? = null
 
     private fun emitSnackbar(text: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
         _snackbars.tryEmit(SnackbarMessage(text = text, actionLabel = actionLabel, onAction = onAction))
@@ -214,10 +250,18 @@ class FolioViewModel(
     }
 
     fun openPdfViewer(doc: PdfDocument) {
-        _viewerDocId.value = doc.id
-        _aiDocId.value = null
-        viewModelScope.launch {
-            repository.markDocumentOpened(doc.id)
+        if (pdfStorageManager.fileExists(doc.localFilePath)) {
+            _viewerDocId.value = doc.id
+            _aiDocId.value = null
+            viewModelScope.launch { repository.markDocumentOpened(doc.id) }
+        } else if (!doc.driveFileId.isNullOrBlank()) {
+            downloadFromCloudAndRun(doc) {
+                _viewerDocId.value = doc.id
+                _aiDocId.value = null
+                repository.markDocumentOpened(doc.id)
+            }
+        } else {
+            emitSnackbar("This PDF is not cached on this device or synced to cloud yet.")
         }
     }
 
@@ -226,15 +270,24 @@ class FolioViewModel(
     }
 
     fun openAiAssistant(doc: PdfDocument) {
-        if (_aiDocId.value != doc.id) {
-            summaryJob?.cancel()
-            chatJob?.cancel()
-            categorizeJob?.cancel()
-            _summaryState.value = AiStreamState.Idle
-            _chatStreamState.value = AiStreamState.Idle
-            _categoryState.value = UiState.Success(null)
+        val openBlock: suspend () -> Unit = {
+            if (_aiDocId.value != doc.id) {
+                summaryJob?.cancel()
+                chatJob?.cancel()
+                categorizeJob?.cancel()
+                _summaryState.value = AiStreamState.Idle
+                _chatStreamState.value = AiStreamState.Idle
+                _categoryState.value = UiState.Success(null)
+            }
+            _aiDocId.value = doc.id
         }
-        _aiDocId.value = doc.id
+        if (pdfStorageManager.fileExists(doc.localFilePath)) {
+            viewModelScope.launch { openBlock() }
+        } else if (!doc.driveFileId.isNullOrBlank()) {
+            downloadFromCloudAndRun(doc, openBlock)
+        } else {
+            emitSnackbar("Download or upload this PDF before using AI Assistant.")
+        }
     }
 
     fun closeAiAssistant() {
@@ -286,7 +339,19 @@ class FolioViewModel(
                         )
                         val recordResult = repository.createDocumentRecord(imported, targetFolderId)
                         recordResult.fold(
-                            onSuccess = { successCount++ },
+                            onSuccess = { docId ->
+                                successCount++
+                                if (_cloudConnectionState.value == CloudConnectionState.CONNECTED ||
+                                    driveAuthManager.getCachedToken() != null
+                                ) {
+                                    syncNewUploadSilently(
+                                        docId = docId,
+                                        localFileName = imported.localFileName,
+                                        filename = imported.filename,
+                                        sha256Hash = imported.sha256Hash
+                                    )
+                                }
+                            },
                             onFailure = { err ->
                                 pdfStorageManager.deleteLocalFile(imported.localFileName)
                                 errors.add(err.localizedMessage ?: "Failed to save ${imported.filename}")
@@ -427,13 +492,31 @@ class FolioViewModel(
         if (!deletingDocIds.add(doc.id)) return
         viewModelScope.launch {
             try {
+                var cloudDeleted = true
+                if (!doc.driveFileId.isNullOrBlank()) {
+                    val token = tryObtainDriveTokenSilent()
+                    if (token != null) {
+                        val res = driveSyncRepository.deleteFile(token, doc.driveFileId)
+                        if (res.exceptionOrNull() is DriveAuthExpiredException) {
+                            driveAuthManager.clearToken()
+                            cloudDeleted = false
+                        } else {
+                            cloudDeleted = res.isSuccess
+                        }
+                    } else {
+                        cloudDeleted = false
+                    }
+                }
                 repository.permanentlyDeleteDocument(doc.id).fold(
                     onSuccess = {
                         pdfStorageManager.deleteLocalFile(doc.localFilePath)
                         if (_viewerDocId.value == doc.id) _viewerDocId.value = null
                         if (_aiDocId.value == doc.id) _aiDocId.value = null
+                        val suffix = if (!doc.driveFileId.isNullOrBlank() && !cloudDeleted) {
+                            " (cloud copy could not be removed while disconnected)"
+                        } else ""
                         emitSnackbar(
-                            "Permanently deleted '${doc.filename}' · Freed ${FormatUtils.formatFileSize(doc.fileSizeBytes)}"
+                            "Permanently deleted '${doc.filename}' · Freed ${FormatUtils.formatFileSize(doc.fileSizeBytes)}$suffix"
                         )
                     },
                     onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not delete document")) }
@@ -448,11 +531,15 @@ class FolioViewModel(
         val trashed = (documentsState.value as? UiState.Success)?.data?.filter { it.trashed }.orEmpty()
         if (trashed.isEmpty()) return
         viewModelScope.launch {
+            val token = tryObtainDriveTokenSilent()
             var count = 0
             var freedBytes = 0L
             trashed.forEach { doc ->
                 if (deletingDocIds.add(doc.id)) {
                     try {
+                        if (!doc.driveFileId.isNullOrBlank() && token != null) {
+                            driveSyncRepository.deleteFile(token, doc.driveFileId)
+                        }
                         if (repository.permanentlyDeleteDocument(doc.id).isSuccess) {
                             pdfStorageManager.deleteLocalFile(doc.localFilePath)
                             if (_viewerDocId.value == doc.id) _viewerDocId.value = null
@@ -673,6 +760,319 @@ class FolioViewModel(
                 onSuccess = { emitSnackbar("Max upload size set to $mb MB") },
                 onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not save setting")) }
             )
+        }
+    }
+
+    // --- Cloud Sync ---
+
+    fun connectCloudSync() {
+        viewModelScope.launch {
+            when (val res = driveAuthManager.authorize()) {
+                is DriveAuthResult.Authorized -> {
+                    _cloudConnectionState.value = CloudConnectionState.CONNECTED
+                    emitSnackbar("Cloud sync connected")
+                    syncAllPendingToCloud()
+                }
+                is DriveAuthResult.ResolutionRequired -> {
+                    pendingDriveAction = {
+                        _cloudConnectionState.value = CloudConnectionState.CONNECTED
+                        emitSnackbar("Cloud sync connected")
+                        syncAllPendingToCloud()
+                    }
+                    _pendingDriveResolution.tryEmit(res.pendingIntent)
+                }
+                is DriveAuthResult.Error -> {
+                    _cloudConnectionState.value = CloudConnectionState.DISCONNECTED
+                    emitSnackbar(res.message)
+                }
+            }
+        }
+    }
+
+    fun onDriveResolutionResult(intent: Intent?) {
+        when (val res = driveAuthManager.handleResolutionIntent(intent)) {
+            is DriveAuthResult.Authorized -> {
+                _cloudConnectionState.value = CloudConnectionState.CONNECTED
+                val action = pendingDriveAction
+                pendingDriveAction = null
+                action?.invoke()
+            }
+            is DriveAuthResult.Error -> {
+                pendingDriveAction = null
+                _cloudConnectionState.value = CloudConnectionState.DISCONNECTED
+                emitSnackbar(res.message)
+            }
+            is DriveAuthResult.ResolutionRequired -> Unit
+        }
+    }
+
+    fun syncDocumentToCloud(doc: PdfDocument) {
+        if (!syncingDocIds.add(doc.id)) return
+        val localFile = pdfStorageManager.getFile(doc.localFilePath)
+        if (localFile == null) {
+            syncingDocIds.remove(doc.id)
+            emitSnackbar("Local copy not found for '${doc.filename}'.")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val token = obtainDriveTokenInteractive { syncDocumentToCloud(doc) } ?: return@launch
+                repository.updateDriveSyncState(doc.id, DriveSyncState.SYNCING)
+                var uploadResult = driveSyncRepository.uploadPdf(token, localFile, doc.filename, doc.sha256Hash)
+                if (uploadResult.exceptionOrNull() is DriveAuthExpiredException) {
+                    driveAuthManager.clearToken()
+                    val refreshed = obtainDriveTokenInteractive { syncDocumentToCloud(doc) } ?: run {
+                        repository.updateDriveSyncState(doc.id, DriveSyncState.ERROR)
+                        return@launch
+                    }
+                    uploadResult = driveSyncRepository.uploadPdf(refreshed, localFile, doc.filename, doc.sha256Hash)
+                }
+                uploadResult.fold(
+                    onSuccess = { fileId ->
+                        repository.updateDriveSyncState(
+                            docId = doc.id,
+                            state = DriveSyncState.SYNCED,
+                            driveFileId = fileId,
+                            markSyncedNow = true
+                        )
+                        emitSnackbar("Synced '${doc.filename}' to cloud")
+                    },
+                    onFailure = { err ->
+                        repository.updateDriveSyncState(doc.id, DriveSyncState.ERROR)
+                        emitSnackbar(err.localizedMessage ?: "Cloud sync failed")
+                    }
+                )
+            } finally {
+                syncingDocIds.remove(doc.id)
+            }
+        }
+    }
+
+    fun syncAllPendingToCloud() {
+        if (_isBulkSyncing.value) return
+        val pending = (documentsState.value as? UiState.Success)?.data
+            ?.filter { doc ->
+                !doc.trashed &&
+                    doc.driveSyncState != DriveSyncState.SYNCED.name &&
+                    pdfStorageManager.fileExists(doc.localFilePath)
+            }
+            .orEmpty()
+        if (pending.isEmpty()) {
+            emitSnackbar("All PDFs are already synced")
+            return
+        }
+        viewModelScope.launch {
+            _isBulkSyncing.value = true
+            try {
+                val token = obtainDriveTokenInteractive { syncAllPendingToCloud() } ?: return@launch
+                var syncedCount = 0
+                var failedCount = 0
+                pending.forEach { doc ->
+                    val localFile = pdfStorageManager.getFile(doc.localFilePath) ?: return@forEach
+                    if (!syncingDocIds.add(doc.id)) return@forEach
+                    try {
+                        repository.updateDriveSyncState(doc.id, DriveSyncState.SYNCING)
+                        val res = driveSyncRepository.uploadPdf(token, localFile, doc.filename, doc.sha256Hash)
+                        res.fold(
+                            onSuccess = { fileId ->
+                                repository.updateDriveSyncState(
+                                    docId = doc.id,
+                                    state = DriveSyncState.SYNCED,
+                                    driveFileId = fileId,
+                                    markSyncedNow = true
+                                )
+                                syncedCount++
+                            },
+                            onFailure = { err ->
+                                Log.e(TAG, "Cloud sync failed for ${doc.filename}", err)
+                                repository.updateDriveSyncState(doc.id, DriveSyncState.ERROR)
+                                if (err is DriveAuthExpiredException) {
+                                    driveAuthManager.clearToken()
+                                }
+                                failedCount++
+                            }
+                        )
+                    } finally {
+                        syncingDocIds.remove(doc.id)
+                    }
+                }
+                when {
+                    syncedCount > 0 && failedCount == 0 ->
+                        emitSnackbar("Synced $syncedCount PDF${if (syncedCount == 1) "" else "s"} to cloud")
+                    syncedCount > 0 ->
+                        emitSnackbar("Synced $syncedCount PDF(s); $failedCount failed")
+                    else ->
+                        emitSnackbar("Could not sync PDFs. Check your connection and Cloud Sync settings.")
+                }
+            } finally {
+                _isBulkSyncing.value = false
+            }
+        }
+    }
+
+    fun freeLocalCache() {
+        val syncedCached = (documentsState.value as? UiState.Success)?.data
+            ?.filter { doc ->
+                !doc.driveFileId.isNullOrBlank() &&
+                    doc.driveSyncState == DriveSyncState.SYNCED.name &&
+                    pdfStorageManager.fileExists(doc.localFilePath)
+            }
+            .orEmpty()
+        if (syncedCached.isEmpty()) {
+            emitSnackbar("No synced local copies to clear")
+            return
+        }
+        viewModelScope.launch {
+            var freedBytes = 0L
+            var clearedCount = 0
+            syncedCached.forEach { doc ->
+                val file = pdfStorageManager.getFile(doc.localFilePath)
+                if (file != null) {
+                    val size = file.length()
+                    pdfStorageManager.deleteLocalFile(doc.localFilePath)
+                    freedBytes += size
+                    clearedCount++
+                }
+            }
+            emitSnackbar("Cleared $clearedCount cached file(s) · Freed ${FormatUtils.formatFileSize(freedBytes)} on phone")
+        }
+    }
+
+    fun cancelCloudDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
+        _cloudDownloadProgress.value = CloudDownloadProgress(active = false)
+    }
+
+    fun clearCloudSession() {
+        driveAuthManager.clearToken()
+        driveSyncRepository.clearSession()
+        _cloudConnectionState.value = CloudConnectionState.UNKNOWN
+    }
+
+    private fun syncNewUploadSilently(
+        docId: String,
+        localFileName: String,
+        filename: String,
+        sha256Hash: String
+    ) {
+        if (!syncingDocIds.add(docId)) return
+        val localFile = pdfStorageManager.getFile(localFileName) ?: run {
+            syncingDocIds.remove(docId)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val token = tryObtainDriveTokenSilent() ?: return@launch
+                repository.updateDriveSyncState(docId, DriveSyncState.SYNCING)
+                val res = driveSyncRepository.uploadPdf(token, localFile, filename, sha256Hash)
+                res.fold(
+                    onSuccess = { fileId ->
+                        repository.updateDriveSyncState(
+                            docId = docId,
+                            state = DriveSyncState.SYNCED,
+                            driveFileId = fileId,
+                            markSyncedNow = true
+                        )
+                    },
+                    onFailure = { err ->
+                        Log.w(TAG, "Background cloud sync failed for $filename", err)
+                        if (err is DriveAuthExpiredException) driveAuthManager.clearToken()
+                        repository.updateDriveSyncState(docId, DriveSyncState.ERROR)
+                    }
+                )
+            } finally {
+                syncingDocIds.remove(docId)
+            }
+        }
+    }
+
+    private fun downloadFromCloudAndRun(doc: PdfDocument, onReady: suspend () -> Unit) {
+        val driveFileId = doc.driveFileId ?: return
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
+            val token = obtainDriveTokenInteractive {
+                downloadFromCloudAndRun(doc, onReady)
+            } ?: return@launch
+            _cloudDownloadProgress.value = CloudDownloadProgress(
+                active = true,
+                docId = doc.id,
+                filename = doc.filename,
+                bytesRead = 0L,
+                totalBytes = doc.fileSizeBytes
+            )
+            try {
+                val result = driveSyncRepository.downloadPdf(
+                    accessToken = token,
+                    driveFileId = driveFileId,
+                    preferredLocalName = doc.localFilePath,
+                    onProgress = { read, total ->
+                        _cloudDownloadProgress.value = CloudDownloadProgress(
+                            active = true,
+                            docId = doc.id,
+                            filename = doc.filename,
+                            bytesRead = read,
+                            totalBytes = if (total > 0L) total else doc.fileSizeBytes
+                        )
+                    }
+                )
+                result.fold(
+                    onSuccess = { localName ->
+                        if (localName != doc.localFilePath) {
+                            repository.updateLocalFilePath(doc.id, localName)
+                        }
+                        _cloudDownloadProgress.value = CloudDownloadProgress(active = false)
+                        onReady()
+                    },
+                    onFailure = { err ->
+                        _cloudDownloadProgress.value = CloudDownloadProgress(active = false)
+                        if (err is DriveAuthExpiredException) {
+                            driveAuthManager.clearToken()
+                        }
+                        emitSnackbar(err.localizedMessage ?: "Could not download PDF from cloud.")
+                    }
+                )
+            } catch (e: CancellationException) {
+                _cloudDownloadProgress.value = CloudDownloadProgress(active = false)
+                throw e
+            }
+        }
+    }
+
+    private suspend fun tryObtainDriveTokenSilent(): String? {
+        return when (val res = driveAuthManager.authorize()) {
+            is DriveAuthResult.Authorized -> {
+                _cloudConnectionState.value = CloudConnectionState.CONNECTED
+                res.accessToken
+            }
+            is DriveAuthResult.ResolutionRequired -> {
+                _cloudConnectionState.value = CloudConnectionState.DISCONNECTED
+                null
+            }
+            is DriveAuthResult.Error -> {
+                _cloudConnectionState.value = CloudConnectionState.DISCONNECTED
+                null
+            }
+        }
+    }
+
+    private suspend fun obtainDriveTokenInteractive(onAuthorizedRetry: () -> Unit): String? {
+        return when (val res = driveAuthManager.authorize()) {
+            is DriveAuthResult.Authorized -> {
+                _cloudConnectionState.value = CloudConnectionState.CONNECTED
+                res.accessToken
+            }
+            is DriveAuthResult.ResolutionRequired -> {
+                _cloudConnectionState.value = CloudConnectionState.DISCONNECTED
+                pendingDriveAction = onAuthorizedRetry
+                _pendingDriveResolution.tryEmit(res.pendingIntent)
+                null
+            }
+            is DriveAuthResult.Error -> {
+                _cloudConnectionState.value = CloudConnectionState.DISCONNECTED
+                emitSnackbar(res.message)
+                null
+            }
         }
     }
 }

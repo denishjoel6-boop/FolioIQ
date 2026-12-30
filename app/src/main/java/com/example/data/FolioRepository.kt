@@ -149,11 +149,21 @@ class FolioRepository(
                     "photoUrl" to photoUrl?.take(1000)?.takeIf { it.isNotBlank() },
                     "themeMode" to defaultThemeMode.name,
                     "maxUploadMb" to 25L,
-                    "storageQuotaBytes" to 104_857_600L,
+                    "storageQuotaBytes" to DEFAULT_QUOTA_BYTES,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
                 ref.set(payload).await()
+            } else {
+                val currentQuota = snap.getLong("storageQuotaBytes") ?: 0L
+                if (currentQuota == 104_857_600L || currentQuota == 524_288_000L || currentQuota <= 0L) {
+                    ref.update(
+                        mapOf(
+                            "storageQuotaBytes" to DEFAULT_QUOTA_BYTES,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -321,6 +331,7 @@ class FolioRepository(
                 "starred" to false,
                 "trashed" to false,
                 "sha256Hash" to imported.sha256Hash.take(64),
+                "driveSyncState" to DriveSyncState.LOCAL_ONLY.name,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
@@ -385,6 +396,25 @@ class FolioRepository(
 
     suspend fun markDocumentOpened(docId: String): Result<Unit> =
         updateDocumentFields(docId, mapOf("lastOpenedAt" to FieldValue.serverTimestamp()))
+
+    suspend fun updateDriveSyncState(
+        docId: String,
+        state: DriveSyncState,
+        driveFileId: String? = null,
+        markSyncedNow: Boolean = false
+    ): Result<Unit> {
+        val fields = mutableMapOf<String, Any>("driveSyncState" to state.name)
+        if (!driveFileId.isNullOrBlank()) {
+            fields["driveFileId"] = driveFileId.take(128)
+        }
+        if (markSyncedNow) {
+            fields["driveSyncedAt"] = FieldValue.serverTimestamp()
+        }
+        return updateDocumentFields(docId, fields)
+    }
+
+    suspend fun updateLocalFilePath(docId: String, localFileName: String): Result<Unit> =
+        updateDocumentFields(docId, mapOf("localFilePath" to localFileName.take(400)))
 
     suspend fun moveToTrash(docId: String): Result<Unit> =
         updateDocumentFields(

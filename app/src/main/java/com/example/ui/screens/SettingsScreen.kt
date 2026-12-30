@@ -24,7 +24,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
@@ -33,6 +36,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -57,10 +61,14 @@ import coil.compose.AsyncImage
 import com.example.BuildConfig
 import com.example.R
 import com.example.core.FormatUtils
+import com.example.core.PdfStorageManager
 import com.example.core.getAppCheckDebugToken
+import com.example.data.DEFAULT_QUOTA_BYTES
+import com.example.data.DriveSyncState
 import com.example.data.PdfDocument
 import com.example.data.ThemeMode
 import com.example.data.UserProfile
+import com.example.ui.CloudConnectionState
 import com.example.ui.components.SegmentedStorageMeter
 import com.example.ui.theme.MonoFontFamily
 
@@ -74,6 +82,12 @@ fun SettingsScreen(
     onMaxUploadChange: (Long) -> Unit,
     onSignOut: () -> Unit,
     onOpenTrash: (() -> Unit)? = null,
+    pdfStorageManager: PdfStorageManager? = null,
+    cloudConnectionState: CloudConnectionState = CloudConnectionState.UNKNOWN,
+    isBulkSyncing: Boolean = false,
+    onConnectCloudSync: () -> Unit = {},
+    onSyncPending: () -> Unit = {},
+    onFreeLocalCache: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var confirmSignOut by remember { mutableStateOf(false) }
@@ -82,8 +96,18 @@ fun SettingsScreen(
     val trashedDocs = remember(documents) { documents.filter { it.trashed } }
     val activeBytes = remember(activeDocs) { activeDocs.sumOf { it.fileSizeBytes } }
     val trashedBytes = remember(trashedDocs) { trashedDocs.sumOf { it.fileSizeBytes } }
-    val quotaBytes = (profile?.storageQuotaBytes ?: 104_857_600L).coerceAtLeast(1L)
+    val quotaBytes = (profile?.storageQuotaBytes ?: DEFAULT_QUOTA_BYTES).coerceAtLeast(1L)
     val currentMaxMb = profile?.maxUploadMb ?: 25L
+
+    val syncedCount = remember(activeDocs) { activeDocs.count { it.driveSyncState == DriveSyncState.SYNCED.name } }
+    val pendingCount = remember(activeDocs) { activeDocs.count { it.driveSyncState != DriveSyncState.SYNCED.name } }
+    val cachedSyncedCount = remember(activeDocs, pdfStorageManager) {
+        if (pdfStorageManager == null) 0 else activeDocs.count {
+            !it.driveFileId.isNullOrBlank() &&
+                it.driveSyncState == DriveSyncState.SYNCED.name &&
+                pdfStorageManager.fileExists(it.localFilePath)
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -234,6 +258,106 @@ fun SettingsScreen(
             }
         }
 
+        // Cloud Sync card
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val statusLabel = when (cloudConnectionState) {
+                        CloudConnectionState.CONNECTED -> "Connected"
+                        CloudConnectionState.DISCONNECTED -> "Not connected"
+                        CloudConnectionState.UNKNOWN -> "Ready to connect"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (cloudConnectionState == CloudConnectionState.CONNECTED) {
+                                    Icons.Filled.CloudDone
+                                } else {
+                                    Icons.Filled.CloudOff
+                                },
+                                contentDescription = null,
+                                tint = if (cloudConnectionState == CloudConnectionState.CONNECTED) {
+                                    MaterialTheme.colorScheme.tertiary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Cloud Sync", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (cloudConnectionState == CloudConnectionState.CONNECTED) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    Text(
+                        text = "$syncedCount synced · $pendingCount pending · $cachedSyncedCount cached locally",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (cloudConnectionState == CloudConnectionState.CONNECTED) {
+                                    onSyncPending()
+                                } else {
+                                    onConnectCloudSync()
+                                }
+                            },
+                            enabled = !isBulkSyncing,
+                            modifier = Modifier.testTag("settings_cloud_sync_button")
+                        ) {
+                            if (isBulkSyncing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Syncing…")
+                            } else {
+                                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (cloudConnectionState == CloudConnectionState.CONNECTED) {
+                                        if (pendingCount > 0) "Sync pending ($pendingCount)" else "All synced"
+                                    } else {
+                                        "Connect & sync"
+                                    }
+                                )
+                            }
+                        }
+                        if (cachedSyncedCount > 0) {
+                            OutlinedButton(
+                                onClick = onFreeLocalCache,
+                                modifier = Modifier.testTag("settings_free_cache_button")
+                            ) {
+                                Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Free local cache")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Security & Architecture note
         item {
             Card(
@@ -249,7 +373,7 @@ fun SettingsScreen(
                     }
                     Text(
                         "• Metadata, folders, tags, share hashes, and AI results sync privately under your Google account in Cloud Firestore.\n" +
-                            "• PDF binaries are validated by magic header (%PDF-), hashed with SHA-256 for duplicate detection, and stored in app-private device storage.\n" +
+                            "• PDFs are validated by magic header (%PDF-), hashed with SHA-256, cached locally for offline reading, and backed up to private cloud storage when Cloud Sync is connected.\n" +
                             "• Gemini AI summarization, Q&A, and categorization run securely via Firebase AI Logic + App Check with zero embedded API keys.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

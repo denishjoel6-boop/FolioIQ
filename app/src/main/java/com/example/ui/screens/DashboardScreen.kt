@@ -54,6 +54,7 @@ import coil.compose.AsyncImage
 import com.example.core.FormatUtils
 import com.example.core.PdfStorageManager
 import com.example.data.AppDestination
+import com.example.data.DEFAULT_QUOTA_BYTES
 import com.example.data.DocumentShare
 import com.example.data.Folder
 import com.example.data.PdfDocument
@@ -90,13 +91,14 @@ fun DashboardScreen(
     onInfo: (PdfDocument) -> Unit,
     onTrash: (PdfDocument) -> Unit,
     onPermanentDelete: (PdfDocument) -> Unit,
+    onSyncToCloud: (PdfDocument) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val activeDocs = remember(documents) { documents.filter { !it.trashed } }
     val trashedDocs = remember(documents) { documents.filter { it.trashed } }
     val activeBytes = remember(activeDocs) { activeDocs.sumOf { it.fileSizeBytes } }
     val trashedBytes = remember(trashedDocs) { trashedDocs.sumOf { it.fileSizeBytes } }
-    val quotaBytes = (profile?.storageQuotaBytes ?: 104_857_600L).coerceAtLeast(1L)
+    val quotaBytes = (profile?.storageQuotaBytes ?: DEFAULT_QUOTA_BYTES).coerceAtLeast(1L)
     val starredCount = remember(activeDocs) { activeDocs.count { it.starred } }
     val activeShareCount = remember(shares) { shares.count { !it.revoked } }
     val recentlyOpened = remember(activeDocs) {
@@ -445,7 +447,8 @@ fun DashboardScreen(
                     onExport = { onExport(doc) },
                     onInfo = { onInfo(doc) },
                     onTrash = { onTrash(doc) },
-                    onPermanentDelete = { onPermanentDelete(doc) }
+                    onPermanentDelete = { onPermanentDelete(doc) },
+                    onSyncToCloud = { onSyncToCloud(doc) }
                 )
             }
         }

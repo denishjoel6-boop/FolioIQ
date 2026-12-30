@@ -33,6 +33,17 @@ enum class AiResultType {
     }
 }
 
+enum class DriveSyncState {
+    LOCAL_ONLY, SYNCING, SYNCED, ERROR;
+
+    companion object {
+        fun fromRaw(raw: String?): DriveSyncState =
+            entries.firstOrNull { it.name == raw } ?: LOCAL_ONLY
+    }
+}
+
+const val DEFAULT_QUOTA_BYTES = 16_106_127_360L // 15 GB per account
+
 enum class SortField(val label: String) {
     UPDATED_DESC("Newest"),
     NAME_ASC("Name A–Z"),
@@ -66,7 +77,7 @@ data class UserProfile(
     val photoUrl: String? = null,
     val themeMode: String = ThemeMode.SYSTEM.name,
     val maxUploadMb: Long = 25L,
-    val storageQuotaBytes: Long = 104_857_600L, // 100 MB default
+    val storageQuotaBytes: Long = DEFAULT_QUOTA_BYTES, // 15 GB default
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -103,6 +114,9 @@ data class PdfDocument(
     val trashed: Boolean = false,
     val trashedAt: Timestamp? = null,
     val sha256Hash: String? = null,
+    val driveFileId: String? = null,
+    val driveSyncState: String = DriveSyncState.LOCAL_ONLY.name,
+    val driveSyncedAt: Timestamp? = null,
     val lastOpenedAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null

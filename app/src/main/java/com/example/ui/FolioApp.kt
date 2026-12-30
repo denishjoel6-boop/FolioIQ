@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -89,15 +90,18 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
+import com.example.core.GoogleDriveAuthManager
 import com.example.core.PdfStorageManager
 import com.example.core.performSignOut
 import com.example.data.AiDocumentRepository
 import com.example.data.AppDestination
 import com.example.data.FolioRepository
+import com.example.data.GoogleDriveSyncRepository
 import com.example.data.PdfDocument
 import com.example.data.ThemeMode
 import com.example.data.ThemePreferences
 import com.example.data.UiState
+import com.example.ui.components.CloudDownloadDialog
 import com.example.ui.components.ConfirmPermanentDeleteDialog
 import com.example.ui.components.CreateShareDialog
 import com.example.ui.components.CreatedShareResultDialog
@@ -142,10 +146,14 @@ fun FolioApp(
                 val databaseId = app.getString(R.string.firestore_database_id)
                 val db = FirebaseFirestore.getInstance(databaseId)
                 val pdfManager = PdfStorageManager(app)
+                val driveAuth = GoogleDriveAuthManager(app)
+                val driveSync = GoogleDriveSyncRepository(pdfManager)
                 FolioViewModel(
                     repository = FolioRepository(db),
                     aiRepository = AiDocumentRepository(pdfManager),
                     pdfStorageManager = pdfManager,
+                    driveAuthManager = driveAuth,
+                    driveSyncRepository = driveSync,
                     themePreferences = ThemePreferences(app),
                     currentUserId = currentUserId,
                     userDisplayName = userDisplayName,
@@ -176,6 +184,24 @@ fun FolioApp(
     val aiResultsState by vm.activeAiResults.collectAsStateWithLifecycle()
     val chatMessagesState by vm.activeChatMessages.collectAsStateWithLifecycle()
     val createdShare by vm.createdShare.collectAsStateWithLifecycle()
+    val cloudConnectionState by vm.cloudConnectionState.collectAsStateWithLifecycle()
+    val cloudDownloadProgress by vm.cloudDownloadProgress.collectAsStateWithLifecycle()
+    val isBulkSyncing by vm.isBulkSyncing.collectAsStateWithLifecycle()
+
+    val driveAuthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        vm.onDriveResolutionResult(result.data)
+    }
+    LaunchedEffect(vm) {
+        vm.pendingDriveResolution.collect { pendingIntent ->
+            try {
+                driveAuthLauncher.launch(IntentSenderRequest.Builder(pendingIntent).build())
+            } catch (_: Exception) {
+                vm.onDriveResolutionResult(null)
+            }
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(vm) {
@@ -535,7 +561,8 @@ fun FolioApp(
                             onExport = triggerExport,
                             onInfo = { docToInfo = it },
                             onTrash = { vm.moveToTrash(it) },
-                            onPermanentDelete = { docToPermanentDelete = it }
+                            onPermanentDelete = { docToPermanentDelete = it },
+                            onSyncToCloud = { vm.syncDocumentToCloud(it) }
                         )
 
                         AppDestination.MY_DOCUMENTS,
@@ -576,7 +603,8 @@ fun FolioApp(
                                 onInfo = { docToInfo = it },
                                 onTrash = { vm.moveToTrash(it) },
                                 onRestore = { vm.restoreFromTrash(it) },
-                                onPermanentDelete = { docToPermanentDelete = it }
+                                onPermanentDelete = { docToPermanentDelete = it },
+                                onSyncToCloud = { vm.syncDocumentToCloud(it) }
                             )
                         }
 
@@ -600,7 +628,8 @@ fun FolioApp(
                             onExportDoc = triggerExport,
                             onInfoDoc = { docToInfo = it },
                             onTrashDoc = { vm.moveToTrash(it) },
-                            onPermanentDeleteDoc = { docToPermanentDelete = it }
+                            onPermanentDeleteDoc = { docToPermanentDelete = it },
+                            onSyncToCloudDoc = { vm.syncDocumentToCloud(it) }
                         )
 
                         AppDestination.SHARED -> SharedScreen(
@@ -617,13 +646,20 @@ fun FolioApp(
                             onThemeChange = { vm.setThemeMode(it) },
                             onMaxUploadChange = { vm.setMaxUploadMb(it) },
                             onSignOut = {
+                                vm.clearCloudSession()
                                 performSignOut(
                                     credentialManager = credentialManager,
                                     scope = scope,
                                     onSignOutComplete = onSignOutComplete
                                 )
                             },
-                            onOpenTrash = { vm.navigateTo(AppDestination.TRASH) }
+                            onOpenTrash = { vm.navigateTo(AppDestination.TRASH) },
+                            pdfStorageManager = vm.pdfStorageManager,
+                            cloudConnectionState = cloudConnectionState,
+                            isBulkSyncing = isBulkSyncing,
+                            onConnectCloudSync = { vm.connectCloudSync() },
+                            onSyncPending = { vm.syncAllPendingToCloud() },
+                            onFreeLocalCache = { vm.freeLocalCache() }
                         )
                     }
                 }
@@ -737,6 +773,14 @@ fun FolioApp(
                 docToPermanentDelete = null
                 vm.permanentlyDelete(doc)
             }
+        )
+    }
+    if (cloudDownloadProgress.active) {
+        CloudDownloadDialog(
+            filename = cloudDownloadProgress.filename,
+            bytesRead = cloudDownloadProgress.bytesRead,
+            totalBytes = cloudDownloadProgress.totalBytes,
+            onCancel = { vm.cancelCloudDownload() }
         )
     }
 }

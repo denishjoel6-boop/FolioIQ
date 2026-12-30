@@ -18,7 +18,7 @@ object FormatUtils {
         val mb = kb / 1024.0
         if (mb < 1024.0) return String.format(Locale.getDefault(), "%.1f MB", mb)
         val gb = mb / 1024.0
-        return String.format(Locale.getDefault(), "%.2f GB", gb)
+        return String.format(Locale.getDefault(), "%.1f GB", gb)
     }
 
     fun formatDate(timestamp: Timestamp?): String {

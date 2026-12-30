@@ -109,6 +109,7 @@ fun DocumentsScreen(
     onTrash: (PdfDocument) -> Unit,
     onRestore: (PdfDocument) -> Unit,
     onPermanentDelete: (PdfDocument) -> Unit,
+    onSyncToCloud: (PdfDocument) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var sortMenuExpanded by remember { mutableStateOf(false) }
@@ -330,7 +331,8 @@ fun DocumentsScreen(
                         onInfo = { onInfo(doc) },
                         onTrash = { onTrash(doc) },
                         onRestore = { onRestore(doc) },
-                        onPermanentDelete = { onPermanentDelete(doc) }
+                        onPermanentDelete = { onPermanentDelete(doc) },
+                        onSyncToCloud = { onSyncToCloud(doc) }
                     )
                 }
             }
@@ -357,7 +359,8 @@ fun DocumentsScreen(
                         onInfo = { onInfo(doc) },
                         onTrash = { onTrash(doc) },
                         onRestore = { onRestore(doc) },
-                        onPermanentDelete = { onPermanentDelete(doc) }
+                        onPermanentDelete = { onPermanentDelete(doc) },
+                        onSyncToCloud = { onSyncToCloud(doc) }
                     )
                 }
             }

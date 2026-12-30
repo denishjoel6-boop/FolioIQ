@@ -30,6 +30,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -90,6 +94,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.FormatUtils
 import com.example.core.PdfStorageManager
+import com.example.data.DriveSyncState
 import com.example.data.Folder
 import com.example.data.PdfDocument
 import com.example.data.SharePermission
@@ -274,9 +279,12 @@ fun DocumentListCard(
     onTrash: () -> Unit,
     onRestore: () -> Unit = {},
     onPermanentDelete: () -> Unit = {},
+    onSyncToCloud: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val syncState = DriveSyncState.fromRaw(doc.driveSyncState)
+    val isCached = remember(doc.localFilePath) { pdfStorageManager.fileExists(doc.localFilePath) }
 
     Card(
         modifier = modifier
@@ -335,10 +343,19 @@ fun DocumentListCard(
                     )
                 }
                 Spacer(Modifier.height(6.dp))
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    if (!doc.trashed) {
+                        CloudSyncStatusPill(
+                            syncState = syncState,
+                            isCachedLocally = isCached,
+                            onAction = if (syncState != DriveSyncState.SYNCED && syncState != DriveSyncState.SYNCING && isCached) {
+                                onSyncToCloud
+                            } else null
+                        )
+                    }
                     if (!doc.category.isNullOrBlank()) {
                         MetaPill(
                             text = doc.category,
@@ -399,7 +416,9 @@ fun DocumentListCard(
                     onInfo = onInfo,
                     onTrash = onTrash,
                     onRestore = onRestore,
-                    onPermanentDelete = onPermanentDelete
+                    onPermanentDelete = onPermanentDelete,
+                    showSyncAction = !doc.trashed && syncState != DriveSyncState.SYNCED && isCached,
+                    onSyncToCloud = onSyncToCloud
                 )
             }
         }
@@ -423,9 +442,12 @@ fun DocumentGridCard(
     onTrash: () -> Unit,
     onRestore: () -> Unit = {},
     onPermanentDelete: () -> Unit = {},
+    onSyncToCloud: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val syncState = DriveSyncState.fromRaw(doc.driveSyncState)
+    val isCached = remember(doc.localFilePath) { pdfStorageManager.fileExists(doc.localFilePath) }
 
     Card(
         modifier = modifier
@@ -501,6 +523,16 @@ fun DocumentGridCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
                     )
+                    if (!doc.trashed) {
+                        Spacer(Modifier.height(4.dp))
+                        CloudSyncStatusPill(
+                            syncState = syncState,
+                            isCachedLocally = isCached,
+                            onAction = if (syncState != DriveSyncState.SYNCED && syncState != DriveSyncState.SYNCING && isCached) {
+                                onSyncToCloud
+                            } else null
+                        )
+                    }
                 }
                 Box {
                     IconButton(
@@ -527,7 +559,9 @@ fun DocumentGridCard(
                         onInfo = onInfo,
                         onTrash = onTrash,
                         onRestore = onRestore,
-                        onPermanentDelete = onPermanentDelete
+                        onPermanentDelete = onPermanentDelete,
+                        showSyncAction = !doc.trashed && syncState != DriveSyncState.SYNCED && isCached,
+                        onSyncToCloud = onSyncToCloud
                     )
                 }
             }
@@ -549,7 +583,9 @@ private fun DocumentOverflowMenu(
     onInfo: () -> Unit,
     onTrash: () -> Unit,
     onRestore: () -> Unit,
-    onPermanentDelete: () -> Unit
+    onPermanentDelete: () -> Unit,
+    showSyncAction: Boolean = false,
+    onSyncToCloud: () -> Unit = {}
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         if (isTrashed) {
@@ -581,6 +617,19 @@ private fun DocumentOverflowMenu(
                 },
                 onClick = { onDismiss(); onAskAi() }
             )
+            if (showSyncAction) {
+                DropdownMenuItem(
+                    text = { Text("Sync to cloud") },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Filled.CloudUpload,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    onClick = { onDismiss(); onSyncToCloud() }
+                )
+            }
             DropdownMenuItem(
                 text = { Text("Share") },
                 leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
@@ -1190,7 +1239,7 @@ fun SegmentedStorageMeter(
                 text = if (trashedCount > 0) {
                     "$usedPercent% used · Empty Trash to reclaim ${FormatUtils.formatFileSize(safeTrashed)}"
                 } else {
-                    "$usedPercent% of workspace quota · PDFs stored on device"
+                    "$usedPercent% of available storage used"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1229,6 +1278,142 @@ private fun StorageLegendItem(
             maxLines = 1
         )
     }
+}
+
+@Composable
+fun CloudSyncStatusPill(
+    syncState: DriveSyncState,
+    isCachedLocally: Boolean,
+    onAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val (label, icon, container, content) = when {
+        syncState == DriveSyncState.SYNCED && isCachedLocally -> Quad(
+            "Synced",
+            Icons.Filled.CloudDone,
+            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+            MaterialTheme.colorScheme.onTertiaryContainer
+        )
+        syncState == DriveSyncState.SYNCED && !isCachedLocally -> Quad(
+            "In cloud",
+            Icons.Filled.CloudQueue,
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+            MaterialTheme.colorScheme.onPrimaryContainer
+        )
+        syncState == DriveSyncState.SYNCING -> Quad(
+            "Syncing…",
+            Icons.Filled.CloudUpload,
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+            MaterialTheme.colorScheme.onPrimaryContainer
+        )
+        syncState == DriveSyncState.ERROR -> Quad(
+            "Retry sync",
+            Icons.Filled.CloudOff,
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.onErrorContainer
+        )
+        else -> Quad(
+            "Local only",
+            Icons.Filled.CloudUpload,
+            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
+    val pillModifier = if (onAction != null) {
+        modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onAction)
+    } else {
+        modifier
+    }
+    Surface(
+        color = container,
+        shape = RoundedCornerShape(8.dp),
+        modifier = pillModifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = content,
+                modifier = Modifier.size(12.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = content,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+@Composable
+fun CloudDownloadDialog(
+    filename: String,
+    bytesRead: Long,
+    totalBytes: Long,
+    onCancel: () -> Unit
+) {
+    val progressFraction = if (totalBytes > 0L) {
+        (bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+    } else null
+
+    AlertDialog(
+        onDismissRequest = onCancel,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.CloudQueue,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text("Downloading PDF") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = filename,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (progressFraction != null) {
+                    LinearProgressIndicator(
+                        progress = { progressFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                    Text(
+                        text = "${FormatUtils.formatFileSize(bytesRead)} / ${FormatUtils.formatFileSize(totalBytes)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onCancel) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
 }
 
 fun parseHexColor(hex: String?, fallback: Color): Color {

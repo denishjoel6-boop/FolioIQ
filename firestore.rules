@@ -56,7 +56,7 @@ service cloud.firestore {
              isOptionalBoundedString(data, 'photoUrl', 1000) &&
              data.themeMode in ['SYSTEM', 'LIGHT', 'DARK'] &&
              data.maxUploadMb is int && data.maxUploadMb >= 5 && data.maxUploadMb <= 50 &&
-             data.storageQuotaBytes is int && data.storageQuotaBytes >= 10485760 && data.storageQuotaBytes <= 10737418240 &&
+             data.storageQuotaBytes is int && data.storageQuotaBytes >= 10485760 && data.storageQuotaBytes <= 107374182400 &&
              isPastOrNowTimestamp(data.createdAt) &&
              isPastOrNowTimestamp(data.updatedAt);
     }
@@ -88,6 +88,9 @@ service cloud.firestore {
              data.trashed is bool &&
              isOptionalTimestamp(data, 'trashedAt') &&
              isOptionalBoundedString(data, 'sha256Hash', 64) &&
+             isOptionalBoundedString(data, 'driveFileId', 128) &&
+             (!( 'driveSyncState' in data ) || data.driveSyncState in ['LOCAL_ONLY', 'SYNCING', 'SYNCED', 'ERROR']) &&
+             isOptionalTimestamp(data, 'driveSyncedAt') &&
              isOptionalTimestamp(data, 'lastOpenedAt') &&
              isPastOrNowTimestamp(data.createdAt) &&
              isPastOrNowTimestamp(data.updatedAt);
@@ -174,7 +177,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(docId) &&
                          incoming().keys().hasAll(['userId', 'filename', 'storageKey', 'fileSizeBytes', 'pageCount', 'mimeType', 'tags', 'starred', 'trashed', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'filename', 'storageKey', 'localFilePath', 'fileSizeBytes', 'pageCount', 'mimeType', 'folderId', 'description', 'tags', 'category', 'suggestedCategory', 'starred', 'trashed', 'trashedAt', 'sha256Hash', 'lastOpenedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'filename', 'storageKey', 'localFilePath', 'fileSizeBytes', 'pageCount', 'mimeType', 'folderId', 'description', 'tags', 'category', 'suggestedCategory', 'starred', 'trashed', 'trashedAt', 'sha256Hash', 'driveFileId', 'driveSyncState', 'driveSyncedAt', 'lastOpenedAt', 'createdAt', 'updatedAt']) &&
                          isValidPdfDocument(incoming(), userId);
 
         allow update: if isOwner(userId) &&
@@ -191,7 +194,9 @@ service cloud.firestore {
                            // Action: Move to trash / restore
                            incoming().diff(existing()).affectedKeys().hasOnly(['trashed', 'trashedAt', 'folderId', 'updatedAt']) ||
                            // Action: Mark opened
-                           incoming().diff(existing()).affectedKeys().hasOnly(['lastOpenedAt', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['lastOpenedAt', 'updatedAt']) ||
+                           // Action: Cloud sync state / Drive file ID / local cache re-download
+                           incoming().diff(existing()).affectedKeys().hasOnly(['driveFileId', 'driveSyncState', 'driveSyncedAt', 'localFilePath', 'updatedAt'])
                          );
 
         allow delete: if isOwner(userId) && isValidId(docId);

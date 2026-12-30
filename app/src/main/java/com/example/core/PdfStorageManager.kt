@@ -141,6 +141,43 @@ class PdfStorageManager(private val context: Context) {
         }
     }
 
+    fun createTempDownloadFile(): File = File(pdfsDir, "dl_${UUID.randomUUID()}.tmp")
+
+    suspend fun commitDownloadedPdf(tempFile: File, preferredLocalName: String?): Result<String> =
+        withContext(Dispatchers.IO) {
+            try {
+                if (!tempFile.exists() || tempFile.length() <= 5L) {
+                    tempFile.delete()
+                    return@withContext Result.failure(IllegalStateException("Downloaded file is empty."))
+                }
+                val header = ByteArray(5)
+                tempFile.inputStream().use { it.read(header) }
+                if (!String(header, Charsets.US_ASCII).startsWith("%PDF-")) {
+                    tempFile.delete()
+                    return@withContext Result.failure(IllegalStateException("Downloaded content is not a valid PDF."))
+                }
+                val finalName = preferredLocalName
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { File(it).name }
+                    ?.takeIf { it.endsWith(".pdf", ignoreCase = true) }
+                    ?: "${UUID.randomUUID()}.pdf"
+                val dest = File(pdfsDir, finalName)
+                if (dest.exists()) dest.delete()
+                if (!tempFile.renameTo(dest)) {
+                    tempFile.copyTo(dest, overwrite = true)
+                    tempFile.delete()
+                }
+                evictCacheFor(finalName)
+                Result.success(finalName)
+            } catch (e: CancellationException) {
+                tempFile.delete()
+                throw e
+            } catch (e: Exception) {
+                tempFile.delete()
+                Result.failure(e)
+            }
+        }
+
     suspend fun exportPdfToUri(localFileName: String?, destinationUri: Uri): Result<Unit> =
         withContext(Dispatchers.IO) {
             try {
