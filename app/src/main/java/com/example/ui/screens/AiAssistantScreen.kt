@@ -1,8 +1,11 @@
 package com.example.ui.screens
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -63,9 +67,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.R
 import com.example.core.FormatUtils
@@ -92,10 +100,12 @@ fun AiAssistantScreen(
     onBack: () -> Unit,
     onGenerateSummary: (detailed: Boolean) -> Unit,
     onSendQuestion: (String) -> Unit,
+    onRetryLastQuestion: () -> Unit = {},
     onClearChat: () -> Unit,
     onRunCategorize: () -> Unit,
     onAcceptCategory: (CategorySuggestion) -> Unit,
     onDismissCategory: () -> Unit,
+    canRetryChat: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -106,8 +116,10 @@ fun AiAssistantScreen(
 
     LaunchedEffect(selectedTab, chatMessages.size, chatStreamState) {
         if (selectedTab == 1 && (chatMessages.isNotEmpty() || chatStreamState !is AiStreamState.Idle)) {
-            val targetIndex = (chatMessages.size + 1).coerceAtLeast(0)
-            chatListState.animateScrollToItem(targetIndex)
+            val total = chatListState.layoutInfo.totalItemsCount
+            if (total > 0) {
+                chatListState.animateScrollToItem(total - 1)
+            }
         }
     }
 
@@ -319,7 +331,10 @@ fun AiAssistantScreen(
                                     pageRefs = emptyList()
                                 )
                                 is AiStreamState.Success -> {}
-                                is AiStreamState.Error -> ErrorBanner(chatStreamState.message)
+                                is AiStreamState.Error -> ErrorBanner(
+                                    message = chatStreamState.message,
+                                    onRetry = if (canRetryChat) onRetryLastQuestion else null
+                                )
                             }
                         }
                     }
@@ -524,19 +539,44 @@ fun AiAssistantScreen(
 
 @Composable
 private fun SummaryCard(label: String, content: String, footer: String) {
+    val context = LocalContext.current
+    var copied by remember(content) { mutableStateOf(false) }
+    val formatted = remember(content) { formatMarkdownLite(content) }
+
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            MetaPill(
-                text = label,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MetaPill(
+                    text = label,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                IconButton(
+                    onClick = {
+                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cb.setPrimaryClip(ClipData.newPlainText(label, content))
+                        copied = true
+                    },
+                    modifier = Modifier.testTag("copy_summary_button")
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                        contentDescription = "Copy summary",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
             Text(
-                text = content,
+                text = formatted,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -549,9 +589,63 @@ private fun SummaryCard(label: String, content: String, footer: String) {
     }
 }
 
+private fun formatMarkdownLite(raw: String): AnnotatedString = buildAnnotatedString {
+    val lines = raw.split('\n')
+    lines.forEachIndexed { index, rawLine ->
+        val trimmed = rawLine.trimStart()
+        when {
+            trimmed.startsWith("### ") -> {
+                val start = length
+                append(trimmed.removePrefix("### ").replace("**", ""))
+                addStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontSize = 15.sp), start, length)
+            }
+            trimmed.startsWith("## ") -> {
+                val start = length
+                append(trimmed.removePrefix("## ").replace("**", ""))
+                addStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 16.sp), start, length)
+            }
+            trimmed.startsWith("# ") -> {
+                val start = length
+                append(trimmed.removePrefix("# ").replace("**", ""))
+                addStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 17.sp), start, length)
+            }
+            trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
+                append("• ")
+                appendInlineBold(trimmed.drop(2))
+            }
+            else -> appendInlineBold(rawLine)
+        }
+        if (index < lines.lastIndex) append('\n')
+    }
+}
+
+private fun AnnotatedString.Builder.appendInlineBold(text: String) {
+    var cursor = 0
+    while (cursor < text.length) {
+        val open = text.indexOf("**", cursor)
+        if (open < 0) {
+            append(text.substring(cursor))
+            break
+        }
+        val close = text.indexOf("**", open + 2)
+        if (close < 0) {
+            append(text.substring(cursor))
+            break
+        }
+        if (open > cursor) append(text.substring(cursor, open))
+        val boldStart = length
+        append(text.substring(open + 2, close))
+        addStyle(SpanStyle(fontWeight = FontWeight.SemiBold), boldStart, length)
+        cursor = close + 2
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatBubble(isUser: Boolean, text: String, pageRefs: List<String>) {
+    val display = remember(isUser, text) {
+        if (isUser) AnnotatedString(text) else formatMarkdownLite(text)
+    }
     Box(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart
@@ -569,7 +663,7 @@ private fun ChatBubble(isUser: Boolean, text: String, pageRefs: List<String>) {
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = text,
+                    text = display,
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                 )
@@ -612,7 +706,7 @@ private fun LoadingCard(text: String) {
 }
 
 @Composable
-private fun ErrorBanner(message: String) {
+private fun ErrorBanner(message: String, onRetry: (() -> Unit)? = null) {
     val context = LocalContext.current
     val isAppCheckError = BuildConfig.DEBUG && message.contains("app check", ignoreCase = true)
     val debugToken = remember(isAppCheckError, context) {
@@ -634,6 +728,22 @@ private fun ErrorBanner(message: String) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
+            if (onRetry != null) {
+                OutlinedButton(
+                    onClick = onRetry,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.4f)),
+                    modifier = Modifier.testTag("ai_retry_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Retry", color = MaterialTheme.colorScheme.onErrorContainer)
+                }
+            }
             if (isAppCheckError && !debugToken.isNullOrBlank()) {
                 Text(
                     text = "Register this device's debug token in Firebase Console → App Check → Apps → Manage debug tokens, wait ~1 min, then retry.",
@@ -650,7 +760,13 @@ private fun ErrorBanner(message: String) {
                 OutlinedButton(
                     onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("App Check debug token", debugToken))
+                        val clip = ClipData.newPlainText("App Check debug token", debugToken)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            clip.description.extras = PersistableBundle().apply {
+                                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                            }
+                        }
+                        clipboard.setPrimaryClip(clip)
                         copied = true
                     },
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.4f)),

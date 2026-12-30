@@ -68,6 +68,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -82,7 +83,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -90,15 +90,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.FormatUtils
 import com.example.core.PdfStorageManager
 import com.example.data.DriveSyncState
 import com.example.data.Folder
 import com.example.data.PdfDocument
-import com.example.data.SharePermission
-import com.example.ui.CreatedShareDialogState
 import com.example.ui.UploadProgress
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.PdfBadgeRed
@@ -214,21 +211,15 @@ fun EmptyVaultState(
     onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val previewPainter = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.img_empty_vault_1798573302681)
-    } else null
-
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 32.dp, vertical = 40.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        AsyncImage(
-            model = R.drawable.img_empty_vault_1798573302681,
+        Image(
+            painter = painterResource(R.drawable.img_empty_vault_1798573302681),
             contentDescription = stringResource(R.string.desc_empty_vault),
-            placeholder = previewPainter,
-            error = previewPainter,
             modifier = Modifier
                 .fillMaxWidth(0.72f)
                 .aspectRatio(4f / 3f)
@@ -266,6 +257,7 @@ fun DocumentListCard(
     doc: PdfDocument,
     folderName: String?,
     isDuplicate: Boolean,
+    isCachedLocally: Boolean,
     pdfStorageManager: PdfStorageManager,
     onOpen: () -> Unit,
     onToggleStar: () -> Unit,
@@ -284,7 +276,7 @@ fun DocumentListCard(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val syncState = DriveSyncState.fromRaw(doc.driveSyncState)
-    val isCached = remember(doc.localFilePath) { pdfStorageManager.fileExists(doc.localFilePath) }
+    val isCached = isCachedLocally
 
     Card(
         modifier = modifier
@@ -373,8 +365,8 @@ fun DocumentListCard(
                     if (isDuplicate) {
                         MetaPill(
                             text = "Duplicate",
-                            containerColor = Color(0xFFFEF3C7),
-                            contentColor = Color(0xFF92400E)
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                     }
                 }
@@ -429,6 +421,7 @@ fun DocumentListCard(
 fun DocumentGridCard(
     doc: PdfDocument,
     isDuplicate: Boolean,
+    isCachedLocally: Boolean,
     pdfStorageManager: PdfStorageManager,
     onOpen: () -> Unit,
     onToggleStar: () -> Unit,
@@ -447,7 +440,7 @@ fun DocumentGridCard(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val syncState = DriveSyncState.fromRaw(doc.driveSyncState)
-    val isCached = remember(doc.localFilePath) { pdfStorageManager.fileExists(doc.localFilePath) }
+    val isCached = isCachedLocally
 
     Card(
         modifier = modifier
@@ -473,8 +466,8 @@ fun DocumentGridCard(
                 if (isDuplicate) {
                     MetaPill(
                         text = "Dup",
-                        containerColor = Color(0xFFFEF3C7),
-                        contentColor = Color(0xFF92400E),
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(6.dp)
@@ -895,7 +888,14 @@ fun DocumentInfoDialog(
                 InfoRow("Tags", if (doc.tags.isEmpty()) "None" else doc.tags.joinToString(", "))
                 InfoRow("Uploaded", FormatUtils.formatDateTime(doc.createdAt))
                 InfoRow("Modified", FormatUtils.formatDateTime(doc.updatedAt))
-                InfoRow("Device copy", if (localExists) "Available offline" else "Metadata synced only")
+                InfoRow(
+                    "Device copy",
+                    when {
+                        localExists -> "Available offline"
+                        !doc.driveFileId.isNullOrBlank() -> "In cloud (download on demand)"
+                        else -> "Metadata synced only"
+                    }
+                )
                 if (!doc.sha256Hash.isNullOrBlank()) {
                     InfoRow("SHA-256", "${doc.sha256Hash.take(16)}…")
                 }
@@ -926,152 +926,6 @@ private fun InfoRow(label: String, value: String) {
             modifier = Modifier.weight(1f)
         )
     }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun CreateShareDialog(
-    doc: PdfDocument,
-    onDismiss: () -> Unit,
-    onCreate: (recipientEmail: String?, permission: SharePermission, expirationDays: Int?) -> Unit,
-    onSystemSharePdf: () -> Unit
-) {
-    var email by remember { mutableStateOf("") }
-    var permission by remember { mutableStateOf(SharePermission.VIEW_ONLY) }
-    var expirationDays by remember { mutableStateOf<Int?>(7) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Share '${doc.filename}'") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    "Generate a hashed, expiring share token record or send the PDF directly via Android Share.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text("Recipient email (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text("Permission", style = MaterialTheme.typography.labelLarge)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    FilterChip(
-                        selected = permission == SharePermission.VIEW_ONLY,
-                        onClick = { permission = SharePermission.VIEW_ONLY },
-                        label = { Text("View only") }
-                    )
-                    FilterChip(
-                        selected = permission == SharePermission.DOWNLOAD,
-                        onClick = { permission = SharePermission.DOWNLOAD },
-                        label = { Text("Can download") }
-                    )
-                }
-                Text("Link expiration", style = MaterialTheme.typography.labelLarge)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    listOf(1 to "24h", 7 to "7d", 30 to "30d", null to "Never").forEach { (days, label) ->
-                        FilterChip(
-                            selected = expirationDays == days,
-                            onClick = { expirationDays = days },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-                OutlinedButton(
-                    onClick = onSystemSharePdf,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Send PDF file directly")
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onCreate(email.takeIf { it.isNotBlank() }, permission, expirationDays) },
-                modifier = Modifier.testTag("create_share_confirm_button")
-            ) {
-                Text("Create link")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
-        }
-    )
-}
-
-@Composable
-fun CreatedShareResultDialog(
-    state: CreatedShareDialogState,
-    onCopy: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Share link created") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Only the SHA-256 token hash is stored in Firestore. Copy this link now — the raw token won't be shown again.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = state.shareLink,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = { onCopy(state.shareLink) }) {
-                            Icon(
-                                Icons.Filled.ContentCopy,
-                                contentDescription = stringResource(R.string.desc_copy_link)
-                            )
-                        }
-                    }
-                }
-                Text(
-                    "${if (state.permission == SharePermission.DOWNLOAD) "Download allowed" else "View only"} · ${state.expiresLabel}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onCopy(state.shareLink); onDismiss() },
-                colors = ButtonDefaults.buttonColors()
-            ) {
-                Text("Copy & done")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
-        }
-    )
 }
 
 @Composable
@@ -1128,6 +982,7 @@ fun SegmentedStorageMeter(
     trashedBytes: Long,
     trashedCount: Int,
     quotaBytes: Long,
+    otherAccountUsedBytes: Long = 0L,
     title: String = "Vault storage used",
     subtitlePrefix: String? = null,
     onOpenTrash: (() -> Unit)? = null,
@@ -1136,11 +991,13 @@ fun SegmentedStorageMeter(
     val safeQuota = quotaBytes.coerceAtLeast(1L)
     val safeActive = activeBytes.coerceAtLeast(0L)
     val safeTrashed = trashedBytes.coerceAtLeast(0L)
-    val totalUsed = safeActive + safeTrashed
+    val safeOther = otherAccountUsedBytes.coerceAtLeast(0L)
+    val totalUsed = safeActive + safeTrashed + safeOther
     val freeBytes = (safeQuota - totalUsed).coerceAtLeast(0L)
 
     val rawActiveFraction = (safeActive.toFloat() / safeQuota.toFloat()).coerceIn(0f, 1f)
     val rawTrashedFraction = (safeTrashed.toFloat() / safeQuota.toFloat()).coerceIn(0f, (1f - rawActiveFraction).coerceAtLeast(0f))
+    val rawOtherFraction = (safeOther.toFloat() / safeQuota.toFloat()).coerceIn(0f, (1f - rawActiveFraction - rawTrashedFraction).coerceAtLeast(0f))
     val usedPercent = ((totalUsed.toFloat() / safeQuota.toFloat()) * 100f).toInt().coerceIn(0, 100)
 
     val activeFraction by animateFloatAsState(
@@ -1153,9 +1010,15 @@ fun SegmentedStorageMeter(
         animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
         label = "trashed_storage_fraction"
     )
+    val otherFraction by animateFloatAsState(
+        targetValue = rawOtherFraction,
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "other_storage_fraction"
+    )
 
     val activeColor = MaterialTheme.colorScheme.primary
     val trashColor = MaterialTheme.colorScheme.error
+    val otherColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1204,6 +1067,14 @@ fun SegmentedStorageMeter(
                     size = Size(width = trashedWidth, height = size.height)
                 )
             }
+            val otherWidth = (size.width * otherFraction).coerceIn(0f, size.width - activeWidth - trashedWidth)
+            if (otherWidth > 0f) {
+                drawRect(
+                    color = otherColor,
+                    topLeft = Offset(x = activeWidth + trashedWidth, y = 0f),
+                    size = Size(width = otherWidth, height = size.height)
+                )
+            }
         }
 
         FlowRow(
@@ -1224,6 +1095,12 @@ fun SegmentedStorageMeter(
                 },
                 emphasize = trashedCount > 0 || safeTrashed > 0L
             )
+            if (safeOther > 0L) {
+                StorageLegendItem(
+                    color = otherColor,
+                    label = "Other · ${FormatUtils.formatFileSize(safeOther)}"
+                )
+            }
             StorageLegendItem(
                 color = trackColor,
                 label = "Free · ${FormatUtils.formatFileSize(freeBytes)}"
@@ -1322,6 +1199,7 @@ fun CloudSyncStatusPill(
 
     val pillModifier = if (onAction != null) {
         modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onAction)
     } else {

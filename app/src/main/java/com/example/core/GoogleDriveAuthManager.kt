@@ -17,9 +17,13 @@ sealed interface DriveAuthResult {
 
 /**
  * Manages least-privilege Google Drive (drive.file) OAuth access tokens via
- * Google Identity AuthorizationClient. Access tokens are kept strictly in memory.
+ * Google Identity AuthorizationClient. Access tokens are kept strictly in memory
+ * and proactively rotated before Google's ~60-minute expiry window.
  */
-class GoogleDriveAuthManager(context: Context) {
+class GoogleDriveAuthManager(
+    context: Context,
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
+) {
 
     private val appContext = context.applicationContext
     private val authClient: AuthorizationClient = Identity.getAuthorizationClient(appContext)
@@ -28,14 +32,29 @@ class GoogleDriveAuthManager(context: Context) {
     @Volatile
     private var cachedToken: String? = null
 
-    fun getCachedToken(): String? = cachedToken
+    @Volatile
+    private var tokenIssuedAtMs: Long = 0L
+
+    fun getCachedToken(): String? {
+        val token = cachedToken?.takeIf { it.isNotBlank() } ?: return null
+        return if (isTokenFresh(tokenIssuedAtMs, clockMs())) token else {
+            clearToken()
+            null
+        }
+    }
 
     fun clearToken() {
         cachedToken = null
+        tokenIssuedAtMs = 0L
+    }
+
+    private fun storeToken(token: String) {
+        cachedToken = token
+        tokenIssuedAtMs = clockMs()
     }
 
     suspend fun authorize(): DriveAuthResult {
-        cachedToken?.takeIf { it.isNotBlank() }?.let {
+        getCachedToken()?.let {
             return DriveAuthResult.Authorized(it)
         }
         return try {
@@ -53,7 +72,7 @@ class GoogleDriveAuthManager(context: Context) {
             } else {
                 val token = result.accessToken
                 if (!token.isNullOrBlank()) {
-                    cachedToken = token
+                    storeToken(token)
                     DriveAuthResult.Authorized(token)
                 } else {
                     DriveAuthResult.Error("No cloud access token returned.")
@@ -72,7 +91,7 @@ class GoogleDriveAuthManager(context: Context) {
             val result = authClient.getAuthorizationResultFromIntent(intent)
             val token = result.accessToken
             if (!token.isNullOrBlank()) {
-                cachedToken = token
+                storeToken(token)
                 DriveAuthResult.Authorized(token)
             } else {
                 DriveAuthResult.Error("Cloud permission was not granted.")
@@ -84,5 +103,12 @@ class GoogleDriveAuthManager(context: Context) {
 
     companion object {
         const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+        const val TOKEN_MAX_AGE_MS = 50L * 60L * 1000L // Refresh proactively before 60-min expiry
+
+        internal fun isTokenFresh(issuedAtMs: Long, nowMs: Long): Boolean {
+            if (issuedAtMs <= 0L) return false
+            val age = nowMs - issuedAtMs
+            return age in 0L until TOKEN_MAX_AGE_MS
+        }
     }
 }

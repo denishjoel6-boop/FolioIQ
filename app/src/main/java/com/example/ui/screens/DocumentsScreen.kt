@@ -89,6 +89,7 @@ fun DocumentsScreen(
     sortField: SortField,
     isGridView: Boolean,
     duplicatesOnly: Boolean,
+    cachedLocalFiles: Set<String>,
     pdfStorageManager: PdfStorageManager,
     onSearchChange: (String) -> Unit,
     onCategoryChange: (String?) -> Unit,
@@ -271,7 +272,7 @@ fun DocumentsScreen(
             ) {
                 val trashedBytes = filteredDocs.sumOf { it.fileSizeBytes }
                 Text(
-                    "${filteredDocs.size} item${if (filteredDocs.size == 1) "" else "s"} in Trash · ${FormatUtils.formatFileSize(trashedBytes)}",
+                    "${FormatUtils.pluralize(filteredDocs.size, "item")} in Trash · ${FormatUtils.formatFileSize(trashedBytes)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -319,6 +320,7 @@ fun DocumentsScreen(
                     DocumentGridCard(
                         doc = doc,
                         isDuplicate = !doc.sha256Hash.isNullOrBlank() && doc.sha256Hash in duplicateHashes,
+                        isCachedLocally = !doc.localFilePath.isNullOrBlank() && doc.localFilePath in cachedLocalFiles,
                         pdfStorageManager = pdfStorageManager,
                         onOpen = { onOpenDocument(doc) },
                         onToggleStar = { onToggleStar(doc) },
@@ -347,6 +349,7 @@ fun DocumentsScreen(
                         doc = doc,
                         folderName = doc.folderId?.let { folderMap[it]?.name },
                         isDuplicate = !doc.sha256Hash.isNullOrBlank() && doc.sha256Hash in duplicateHashes,
+                        isCachedLocally = !doc.localFilePath.isNullOrBlank() && doc.localFilePath in cachedLocalFiles,
                         pdfStorageManager = pdfStorageManager,
                         onOpen = { onOpenDocument(doc) },
                         onToggleStar = { onToggleStar(doc) },
@@ -373,7 +376,7 @@ fun DocumentsScreen(
             title = { Text("Empty Trash?") },
             text = {
                 val trashedBytes = filteredDocs.sumOf { it.fileSizeBytes }
-                Text("This permanently deletes all ${filteredDocs.size} PDF(s) in Trash (${FormatUtils.formatFileSize(trashedBytes)}), frees their device storage, and removes their local files. This cannot be undone.")
+                Text("This permanently deletes all ${FormatUtils.pluralize(filteredDocs.size, "PDF")} in Trash (${FormatUtils.formatFileSize(trashedBytes)}), removes their local copies, and deletes synced cloud copies when connected. This cannot be undone.")
             },
             confirmButton = {
                 Button(

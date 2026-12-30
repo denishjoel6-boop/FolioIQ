@@ -57,6 +57,7 @@ import com.example.data.AppDestination
 import com.example.data.DEFAULT_QUOTA_BYTES
 import com.example.data.DocumentShare
 import com.example.data.Folder
+import com.example.data.LiveStorageQuota
 import com.example.data.PdfDocument
 import com.example.data.UserProfile
 import com.example.ui.components.DocumentListCard
@@ -74,6 +75,8 @@ fun DashboardScreen(
     documents: List<PdfDocument>,
     folders: List<Folder>,
     shares: List<DocumentShare>,
+    cachedLocalFiles: Set<String>,
+    liveStorageQuota: LiveStorageQuota,
     pdfStorageManager: PdfStorageManager,
     onUploadClick: () -> Unit,
     onCreateFolderClick: () -> Unit,
@@ -98,7 +101,14 @@ fun DashboardScreen(
     val trashedDocs = remember(documents) { documents.filter { it.trashed } }
     val activeBytes = remember(activeDocs) { activeDocs.sumOf { it.fileSizeBytes } }
     val trashedBytes = remember(trashedDocs) { trashedDocs.sumOf { it.fileSizeBytes } }
-    val quotaBytes = (profile?.storageQuotaBytes ?: DEFAULT_QUOTA_BYTES).coerceAtLeast(1L)
+    val quotaBytes = if (liveStorageQuota.loadedFromCloud) {
+        liveStorageQuota.limitBytes.coerceAtLeast(1L)
+    } else {
+        (profile?.storageQuotaBytes ?: DEFAULT_QUOTA_BYTES).coerceAtLeast(1L)
+    }
+    val otherAccountUsedBytes = if (liveStorageQuota.loadedFromCloud) {
+        (liveStorageQuota.usageBytes - activeBytes - trashedBytes).coerceAtLeast(0L)
+    } else 0L
     val starredCount = remember(activeDocs) { activeDocs.count { it.starred } }
     val activeShareCount = remember(shares) { shares.count { !it.revoked } }
     val recentlyOpened = remember(activeDocs) {
@@ -158,7 +168,7 @@ fun DashboardScreen(
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "${activeDocs.size} PDF${if (activeDocs.size == 1) "" else "s"} · ${folders.size} folder${if (folders.size == 1) "" else "s"} · AI ready",
+                                    text = "${FormatUtils.pluralize(activeDocs.size, "PDF")} · ${FormatUtils.pluralize(folders.size, "folder")} · AI ready",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.86f)
                                 )
@@ -285,6 +295,7 @@ fun DashboardScreen(
                         trashedBytes = trashedBytes,
                         trashedCount = trashedDocs.size,
                         quotaBytes = quotaBytes,
+                        otherAccountUsedBytes = otherAccountUsedBytes,
                         onOpenTrash = { onNavigate(AppDestination.TRASH) },
                         modifier = Modifier.padding(14.dp)
                     )
@@ -353,7 +364,7 @@ fun DashboardScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "$count file${if (count == 1) "" else "s"}",
+                                    text = FormatUtils.pluralize(count, "file"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -436,6 +447,7 @@ fun DashboardScreen(
                     doc = doc,
                     folderName = doc.folderId?.let { folderMap[it]?.name },
                     isDuplicate = !doc.sha256Hash.isNullOrBlank() && doc.sha256Hash in duplicateHashes,
+                    isCachedLocally = !doc.localFilePath.isNullOrBlank() && doc.localFilePath in cachedLocalFiles,
                     pdfStorageManager = pdfStorageManager,
                     onOpen = { onOpenDocument(doc) },
                     onToggleStar = { onToggleStar(doc) },

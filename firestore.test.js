@@ -282,3 +282,84 @@ test("AI results, chat messages, and shares enforce strict ownership and immutab
     bobDb.collection("users").doc(ALICE_UID).collection("shares").get()
   );
 });
+
+test("Storage quota supports 15 GB / 5 TB plans and rejects oversized quotas", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const ts = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      ...validProfile(ALICE_UID, ts),
+      storageQuotaBytes: 16106127360, // 15 GB
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      ...validProfile(ALICE_UID, ts),
+      storageQuotaBytes: 5497558138880, // 5 TB
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      ...validProfile(ALICE_UID, ts),
+      storageQuotaBytes: 5497558138881,
+    })
+  );
+});
+
+test("Cloud sync fields, localFilePath re-download updates, and last-element array checks", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const ts = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("documents").doc("doc_sync").set({
+      ...validDoc(ALICE_UID, ts),
+      driveSyncState: "LOCAL_ONLY",
+    })
+  );
+  // Valid sync transitions + driveFileId + driveSyncedAt
+  for (const state of ["SYNCING", "SYNCED", "ERROR"]) {
+    await assertSucceeds(
+      aliceDb.collection("users").doc(ALICE_UID).collection("documents").doc("doc_sync").update({
+        driveSyncState: state,
+        driveFileId: "1abcDEF_driveFileId123",
+        driveSyncedAt: new Date(Date.now() - 1000),
+        updatedAt: new Date(Date.now() - 1000),
+      })
+    );
+  }
+  // Reject invalid driveSyncState enum
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("documents").doc("doc_sync").update({
+      driveSyncState: "UNKNOWN_STATE",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  // Valid localFilePath update after cloud re-download
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("documents").doc("doc_sync").update({
+      localFilePath: "redownloaded-copy.pdf",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  // Reject oversized last tag in array
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("documents").doc("doc_bad_tag").set({
+      ...validDoc(ALICE_UID, ts),
+      tags: ["ok", "x".repeat(45)],
+    })
+  );
+  // Reject oversized last pageRef in chat message array
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("documents").doc("doc_sync")
+      .collection("chatMessages").doc("msg_bad_ref").set({
+        userId: ALICE_UID,
+        documentId: "doc_sync",
+        role: "MODEL",
+        text: "Answer text",
+        pageRefs: ["Page 1", "p".repeat(50)],
+        createdAt: ts,
+      })
+  );
+});
+

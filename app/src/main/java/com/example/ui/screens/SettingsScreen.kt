@@ -1,8 +1,11 @@
 package com.example.ui.screens
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -61,10 +64,10 @@ import coil.compose.AsyncImage
 import com.example.BuildConfig
 import com.example.R
 import com.example.core.FormatUtils
-import com.example.core.PdfStorageManager
 import com.example.core.getAppCheckDebugToken
 import com.example.data.DEFAULT_QUOTA_BYTES
 import com.example.data.DriveSyncState
+import com.example.data.LiveStorageQuota
 import com.example.data.PdfDocument
 import com.example.data.ThemeMode
 import com.example.data.UserProfile
@@ -82,7 +85,8 @@ fun SettingsScreen(
     onMaxUploadChange: (Long) -> Unit,
     onSignOut: () -> Unit,
     onOpenTrash: (() -> Unit)? = null,
-    pdfStorageManager: PdfStorageManager? = null,
+    cachedLocalFiles: Set<String> = emptySet(),
+    liveStorageQuota: LiveStorageQuota = LiveStorageQuota(),
     cloudConnectionState: CloudConnectionState = CloudConnectionState.UNKNOWN,
     isBulkSyncing: Boolean = false,
     onConnectCloudSync: () -> Unit = {},
@@ -96,16 +100,24 @@ fun SettingsScreen(
     val trashedDocs = remember(documents) { documents.filter { it.trashed } }
     val activeBytes = remember(activeDocs) { activeDocs.sumOf { it.fileSizeBytes } }
     val trashedBytes = remember(trashedDocs) { trashedDocs.sumOf { it.fileSizeBytes } }
-    val quotaBytes = (profile?.storageQuotaBytes ?: DEFAULT_QUOTA_BYTES).coerceAtLeast(1L)
+    val quotaBytes = if (liveStorageQuota.loadedFromCloud) {
+        liveStorageQuota.limitBytes.coerceAtLeast(1L)
+    } else {
+        (profile?.storageQuotaBytes ?: DEFAULT_QUOTA_BYTES).coerceAtLeast(1L)
+    }
+    val otherAccountUsedBytes = if (liveStorageQuota.loadedFromCloud) {
+        (liveStorageQuota.usageBytes - activeBytes - trashedBytes).coerceAtLeast(0L)
+    } else 0L
     val currentMaxMb = profile?.maxUploadMb ?: 25L
 
     val syncedCount = remember(activeDocs) { activeDocs.count { it.driveSyncState == DriveSyncState.SYNCED.name } }
     val pendingCount = remember(activeDocs) { activeDocs.count { it.driveSyncState != DriveSyncState.SYNCED.name } }
-    val cachedSyncedCount = remember(activeDocs, pdfStorageManager) {
-        if (pdfStorageManager == null) 0 else activeDocs.count {
+    val cachedSyncedCount = remember(documents, cachedLocalFiles) {
+        documents.count {
             !it.driveFileId.isNullOrBlank() &&
                 it.driveSyncState == DriveSyncState.SYNCED.name &&
-                pdfStorageManager.fileExists(it.localFilePath)
+                !it.localFilePath.isNullOrBlank() &&
+                it.localFilePath in cachedLocalFiles
         }
     }
 
@@ -174,7 +186,7 @@ fun SettingsScreen(
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                "Google account verified",
+                                "Signed in with Google",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.tertiary
                             )
@@ -237,6 +249,7 @@ fun SettingsScreen(
                         trashedBytes = trashedBytes,
                         trashedCount = trashedDocs.size,
                         quotaBytes = quotaBytes,
+                        otherAccountUsedBytes = otherAccountUsedBytes,
                         subtitlePrefix = "${activeDocs.size} active · ${trashedDocs.size} in Trash",
                         onOpenTrash = onOpenTrash
                     )
@@ -398,7 +411,13 @@ fun SettingsScreen(
                             OutlinedButton(
                                 onClick = {
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("App Check debug token", debugToken))
+                                    val clip = ClipData.newPlainText("App Check debug token", debugToken)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        clip.description.extras = PersistableBundle().apply {
+                                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                        }
+                                    }
+                                    clipboard.setPrimaryClip(clip)
                                     tokenCopied = true
                                 },
                                 modifier = Modifier.testTag("settings_copy_appcheck_token_button")

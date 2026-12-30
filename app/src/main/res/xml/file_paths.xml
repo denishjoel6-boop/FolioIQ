@@ -3,7 +3,4 @@
     <files-path
         name="private_pdfs"
         path="pdfs/" />
-    <cache-path
-        name="shared_cache"
-        path="shared/" />
 </paths>

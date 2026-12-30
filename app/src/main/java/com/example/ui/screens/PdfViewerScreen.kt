@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,14 +34,22 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -70,12 +80,14 @@ import com.example.ui.theme.MonoFontFamily
 @Composable
 fun PdfViewerScreen(
     doc: PdfDocument,
+    isCachedLocally: Boolean,
     pdfStorageManager: PdfStorageManager,
     onBack: () -> Unit,
     onAskAi: () -> Unit,
     onExport: () -> Unit,
     onShare: () -> Unit,
     onInfo: () -> Unit,
+    onDownloadFromCloud: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -85,6 +97,8 @@ fun PdfViewerScreen(
     var pageBitmap by remember(doc.id) { mutableStateOf<Bitmap?>(null) }
     var isLoading by remember(doc.id) { mutableStateOf(true) }
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
+    var showJumpDialog by remember { mutableStateOf(false) }
+    var jumpInput by remember { mutableStateOf("") }
 
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
@@ -98,16 +112,23 @@ fun PdfViewerScreen(
         return x.coerceIn(-maxX, maxX) to y.coerceIn(-maxY, maxY)
     }
 
-    val fileExists = remember(doc.localFilePath) { pdfStorageManager.fileExists(doc.localFilePath) }
+    val fileExists = isCachedLocally
 
-    LaunchedEffect(doc.localFilePath) {
-        pdfStorageManager.getFile(doc.localFilePath)?.let { file ->
-            val count = pdfStorageManager.readPageCount(file)
-            if (count > 0) totalPages = count
+    LaunchedEffect(doc.localFilePath, isCachedLocally) {
+        if (isCachedLocally) {
+            pdfStorageManager.getFile(doc.localFilePath)?.let { file ->
+                val count = pdfStorageManager.readPageCount(file)
+                if (count > 0) totalPages = count
+            }
         }
     }
 
-    LaunchedEffect(doc.localFilePath, currentPage) {
+    LaunchedEffect(doc.localFilePath, currentPage, isCachedLocally) {
+        if (!isCachedLocally) {
+            pageBitmap = null
+            isLoading = false
+            return@LaunchedEffect
+        }
         isLoading = true
         pageBitmap = pdfStorageManager.renderPage(doc.localFilePath, currentPage, targetWidthPx = 1440)
         scale = 1f
@@ -132,6 +153,19 @@ fun PdfViewerScreen(
                 .clipToBounds()
                 .onSizeChanged { containerSize = it }
                 .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1.2f) {
+                                scale = 1f
+                                offsetX = 0f
+                                offsetY = 0f
+                            } else {
+                                scale = 2.5f
+                            }
+                        }
+                    )
+                }
+                .pointerInput(Unit) {
                     detectTransformGestures { _, pan, zoom, _ ->
                         val newScale = (scale * zoom).coerceIn(1f, 4f)
                         scale = newScale
@@ -155,15 +189,31 @@ fun PdfViewerScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                "Local PDF not found",
+                                if (!doc.driveFileId.isNullOrBlank()) "Available in cloud" else "Local PDF not found",
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "This document's metadata is synced to Firestore, but the PDF binary is stored privately on the device where it was uploaded.",
+                                if (!doc.driveFileId.isNullOrBlank()) {
+                                    "This PDF is backed up safely in your cloud storage. Download it to this device to read, share, or analyze with AI."
+                                } else {
+                                    "This document's metadata is synced, but the PDF file is only on the device where it was originally uploaded."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
                             )
+                            if (!doc.driveFileId.isNullOrBlank()) {
+                                Spacer(Modifier.height(16.dp))
+                                Button(
+                                    onClick = onDownloadFromCloud,
+                                    modifier = Modifier.testTag("viewer_download_cloud_button")
+                                ) {
+                                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Download PDF")
+                                }
+                            }
                         }
                     }
                 }
@@ -288,7 +338,15 @@ fun PdfViewerScreen(
                     Text(
                         text = "${currentPage + 1} / $totalPages",
                         style = MaterialTheme.typography.labelLarge.copy(fontFamily = MonoFontFamily),
-                        color = Color.White
+                        color = Color.White,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable(enabled = totalPages > 1) {
+                                jumpInput = (currentPage + 1).toString()
+                                showJumpDialog = true
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .testTag("viewer_page_indicator")
                     )
                     IconButton(
                         onClick = { if (currentPage < totalPages - 1) currentPage++ },
@@ -332,5 +390,40 @@ fun PdfViewerScreen(
                 }
             }
         }
+    }
+
+    if (showJumpDialog) {
+        val parsed = jumpInput.toIntOrNull()
+        val isValid = parsed != null && parsed in 1..totalPages
+        AlertDialog(
+            onDismissRequest = { showJumpDialog = false },
+            title = { Text("Jump to page") },
+            text = {
+                OutlinedTextField(
+                    value = jumpInput,
+                    onValueChange = { jumpInput = it.filter { ch -> ch.isDigit() }.take(5) },
+                    label = { Text("Page (1–$totalPages)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        parsed?.let { currentPage = (it - 1).coerceIn(0, totalPages - 1) }
+                        showJumpDialog = false
+                    },
+                    enabled = isValid
+                ) {
+                    Text("Go")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showJumpDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }

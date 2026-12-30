@@ -60,8 +60,8 @@ fun SharedScreen(
             contentAlignment = Alignment.Center
         ) {
             EmptyVaultState(
-                title = "No shared links yet",
-                subtitle = "Open any PDF menu and tap Share to generate a hashed, expiring link or send the file directly.",
+                title = "No legacy share records",
+                subtitle = "PDFs are now shared directly through Android Share. Any older link records you created will appear here for review or removal.",
                 actionLabel = "Browse documents",
                 onAction = onGoToDocuments
             )
@@ -92,7 +92,7 @@ fun SharedScreen(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Share tokens are stored strictly as SHA-256 hashes under your account. Revoke any link at any time.",
+                        text = "Direct Android sharing is used for sending PDFs. Legacy share records stored below can be revoked or removed at any time.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )

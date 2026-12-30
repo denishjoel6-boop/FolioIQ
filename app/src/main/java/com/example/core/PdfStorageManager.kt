@@ -134,6 +134,15 @@ class PdfStorageManager(private val context: Context) {
 
     fun fileExists(localFileName: String?): Boolean = getFile(localFileName) != null
 
+    suspend fun listCachedFileNames(): Set<String> = withContext(Dispatchers.IO) {
+        pdfsDir.listFiles()
+            ?.asSequence()
+            ?.filter { it.isFile && it.length() > 0L && it.name.endsWith(".pdf", ignoreCase = true) }
+            ?.map { it.name }
+            ?.toSet()
+            .orEmpty()
+    }
+
     suspend fun deleteLocalFile(localFileName: String?) = withContext(Dispatchers.IO) {
         getFile(localFileName)?.let { file ->
             file.delete()
@@ -243,11 +252,15 @@ class PdfStorageManager(private val context: Context) {
             renderPageBitmap(file, pageIndex, targetWidthPx)
         }
 
-    suspend fun readBytesForAi(localFileName: String?, maxInlineBytes: Int = 14 * 1024 * 1024): ByteArray? =
+    suspend fun readBytesForAi(localFileName: String?, maxInlineBytes: Int = 8 * 1024 * 1024): ByteArray? =
         withContext(Dispatchers.IO) {
             val file = getFile(localFileName) ?: return@withContext null
             if (file.length() in 1..maxInlineBytes) {
-                file.readBytes()
+                try {
+                    file.readBytes()
+                } catch (_: OutOfMemoryError) {
+                    null
+                }
             } else {
                 null
             }

@@ -56,7 +56,7 @@ service cloud.firestore {
              isOptionalBoundedString(data, 'photoUrl', 1000) &&
              data.themeMode in ['SYSTEM', 'LIGHT', 'DARK'] &&
              data.maxUploadMb is int && data.maxUploadMb >= 5 && data.maxUploadMb <= 50 &&
-             data.storageQuotaBytes is int && data.storageQuotaBytes >= 10485760 && data.storageQuotaBytes <= 107374182400 &&
+             data.storageQuotaBytes is int && data.storageQuotaBytes >= 10485760 && data.storageQuotaBytes <= 5497558138880 &&
              isPastOrNowTimestamp(data.createdAt) &&
              isPastOrNowTimestamp(data.updatedAt);
     }
@@ -81,7 +81,10 @@ service cloud.firestore {
              (!( 'folderId' in data ) || isValidId(data.folderId)) &&
              isOptionalBoundedString(data, 'description', 500) &&
              data.tags is list && data.tags.size() <= 15 &&
-             (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 40)) &&
+             (data.tags.size() == 0 || (
+               data.tags[0] is string && data.tags[0].size() <= 40 &&
+               data.tags[data.tags.size() - 1] is string && data.tags[data.tags.size() - 1].size() <= 40
+             )) &&
              isOptionalBoundedString(data, 'category', 40) &&
              isOptionalBoundedString(data, 'suggestedCategory', 40) &&
              data.starred is bool &&
@@ -111,7 +114,10 @@ service cloud.firestore {
              data.role in ['USER', 'MODEL'] &&
              isBoundedString(data.text, 1, 20000) &&
              data.pageRefs is list && data.pageRefs.size() <= 20 &&
-             (data.pageRefs.size() == 0 || (data.pageRefs[0] is string && data.pageRefs[0].size() <= 20)) &&
+             (data.pageRefs.size() == 0 || (
+               data.pageRefs[0] is string && data.pageRefs[0].size() <= 20 &&
+               data.pageRefs[data.pageRefs.size() - 1] is string && data.pageRefs[data.pageRefs.size() - 1].size() <= 20
+             )) &&
              isPastOrNowTimestamp(data.createdAt);
     }
 

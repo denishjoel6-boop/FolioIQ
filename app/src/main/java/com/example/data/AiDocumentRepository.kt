@@ -25,8 +25,8 @@ import org.json.JSONObject
 private const val TAG = "AiDocumentRepository"
 private const val PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 40_000L
+private const val FALLBACK_TIMEOUT_MS = 45_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -145,6 +145,8 @@ class AiDocumentRepository(private val pdfStorageManager: PdfStorageManager) {
         return false
     }
 
+    private class PartialStreamFailure(cause: Throwable) : Exception(cause.message, cause)
+
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
         fallback: GenerativeModel,
@@ -152,6 +154,8 @@ class AiDocumentRepository(private val pdfStorageManager: PdfStorageManager) {
     ): T {
         try {
             return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary, PRIMARY_MODEL) }
+        } catch (e: PartialStreamFailure) {
+            throw (e.cause ?: e)
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
@@ -168,31 +172,39 @@ class AiDocumentRepository(private val pdfStorageManager: PdfStorageManager) {
         document: PdfDocument,
         instruction: String
     ): Content {
-        val pdfBytes = pdfStorageManager.readBytesForAi(document.localFilePath)
-        return if (pdfBytes != null) {
+        val pdfBytes = try {
+            pdfStorageManager.readBytesForAi(document.localFilePath)
+        } catch (_: OutOfMemoryError) {
+            Log.w(TAG, "OOM reading PDF bytes for AI; falling back to sampled pages")
+            null
+        }
+        if (pdfBytes != null) {
+            try {
+                return content {
+                    inlineData(pdfBytes, "application/pdf")
+                    text(instruction)
+                }
+            } catch (_: OutOfMemoryError) {
+                Log.w(TAG, "OOM building inline PDF payload; falling back to sampled pages")
+            }
+        }
+        val sampledPages = pdfStorageManager.renderSampledPagesForAi(document.localFilePath, maxPages = 6)
+        return if (sampledPages.isNotEmpty()) {
             content {
-                inlineData(pdfBytes, "application/pdf")
+                text(
+                    "The PDF '${document.filename}' (${document.pageCount} pages) is large, so " +
+                        "sampled rendered pages are provided below with their page numbers."
+                )
+                sampledPages.forEach { (pageNum, bitmap) ->
+                    text("--- Page $pageNum ---")
+                    image(bitmap)
+                }
                 text(instruction)
             }
         } else {
-            val sampledPages = pdfStorageManager.renderSampledPagesForAi(document.localFilePath, maxPages = 6)
-            if (sampledPages.isNotEmpty()) {
-                content {
-                    text(
-                        "The PDF '${document.filename}' (${document.pageCount} pages) is large, so " +
-                            "sampled rendered pages are provided below with their page numbers."
-                    )
-                    sampledPages.forEach { (pageNum, bitmap) ->
-                        text("--- Page $pageNum ---")
-                        image(bitmap)
-                    }
-                    text(instruction)
-                }
-            } else {
-                throw IllegalStateException(
-                    "The local PDF file is not available on this device. Re-import the PDF to run AI analysis."
-                )
-            }
+            throw IllegalStateException(
+                "The local PDF file is not available on this device. Re-import or download the PDF to run AI analysis."
+            )
         }
     }
 
@@ -225,12 +237,19 @@ class AiDocumentRepository(private val pdfStorageManager: PdfStorageManager) {
             val payload = buildDocumentContent(document, promptText)
             val result = runWithFallback(primaryModel, fallbackModel) { model, usedModel ->
                 val acc = StringBuilder()
-                model.generateContentStream(payload).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) {
-                        acc.append(delta)
-                        onChunk(acc.toString())
+                try {
+                    model.generateContentStream(payload).collect { chunk ->
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) {
+                            acc.append(delta)
+                            onChunk(acc.toString())
+                        }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (acc.isNotEmpty()) throw PartialStreamFailure(e)
+                    throw e
                 }
                 acc.toString() to usedModel
             }
@@ -295,12 +314,19 @@ class AiDocumentRepository(private val pdfStorageManager: PdfStorageManager) {
             val answer = runWithFallback(primaryModel, fallbackModel) { model, usedModel ->
                 val chat = model.startChat(history = history.toList())
                 val acc = StringBuilder()
-                chat.sendMessageStream(question).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) {
-                        acc.append(delta)
-                        onChunk(acc.toString())
+                try {
+                    chat.sendMessageStream(question).collect { chunk ->
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) {
+                            acc.append(delta)
+                            onChunk(acc.toString())
+                        }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (acc.isNotEmpty()) throw PartialStreamFailure(e)
+                    throw e
                 }
                 acc.toString() to usedModel
             }

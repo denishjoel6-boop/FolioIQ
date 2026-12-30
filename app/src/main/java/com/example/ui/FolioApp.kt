@@ -1,9 +1,6 @@
 package com.example.ui
 
 import android.content.ActivityNotFoundException
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -103,8 +100,6 @@ import com.example.data.ThemePreferences
 import com.example.data.UiState
 import com.example.ui.components.CloudDownloadDialog
 import com.example.ui.components.ConfirmPermanentDeleteDialog
-import com.example.ui.components.CreateShareDialog
-import com.example.ui.components.CreatedShareResultDialog
 import com.example.ui.components.DocumentInfoDialog
 import com.example.ui.components.EditMetadataDialog
 import com.example.ui.components.MoveToFolderDialog
@@ -183,7 +178,9 @@ fun FolioApp(
     val categoryState by vm.categoryState.collectAsStateWithLifecycle()
     val aiResultsState by vm.activeAiResults.collectAsStateWithLifecycle()
     val chatMessagesState by vm.activeChatMessages.collectAsStateWithLifecycle()
-    val createdShare by vm.createdShare.collectAsStateWithLifecycle()
+    val failedChatQuestion by vm.failedChatQuestion.collectAsStateWithLifecycle()
+    val cachedLocalFiles by vm.cachedLocalFiles.collectAsStateWithLifecycle()
+    val liveStorageQuota by vm.liveStorageQuota.collectAsStateWithLifecycle()
     val cloudConnectionState by vm.cloudConnectionState.collectAsStateWithLifecycle()
     val cloudDownloadProgress by vm.cloudDownloadProgress.collectAsStateWithLifecycle()
     val isBulkSyncing by vm.isBulkSyncing.collectAsStateWithLifecycle()
@@ -256,7 +253,6 @@ fun FolioApp(
     var docToMove by remember { mutableStateOf<PdfDocument?>(null) }
     var docToEditMeta by remember { mutableStateOf<PdfDocument?>(null) }
     var docToInfo by remember { mutableStateOf<PdfDocument?>(null) }
-    var docToShare by remember { mutableStateOf<PdfDocument?>(null) }
     var docToPermanentDelete by remember { mutableStateOf<PdfDocument?>(null) }
 
     val triggerUpload: (String?) -> Unit = { folderId ->
@@ -264,25 +260,24 @@ fun FolioApp(
         pdfPickerLauncher.launch(arrayOf("application/pdf"))
     }
     val triggerExport: (PdfDocument) -> Unit = { doc ->
-        docToExportId = doc.id
-        exportLauncher.launch(doc.filename)
-    }
-    val triggerSystemShare: (PdfDocument) -> Unit = { doc ->
-        val intent = vm.pdfStorageManager.createShareIntent(doc.localFilePath, doc.filename)
-        if (intent != null) {
-            try {
-                context.startActivity(Intent.createChooser(intent, "Share ${doc.filename}"))
-            } catch (_: ActivityNotFoundException) {
-                scope.launch { snackbarHostState.showSnackbar("No app available to share this PDF.") }
-            }
-        } else {
-            scope.launch { snackbarHostState.showSnackbar("PDF file is not available on this device.") }
+        vm.prepareExport(doc) { readyDoc ->
+            docToExportId = readyDoc.id
+            exportLauncher.launch(readyDoc.filename)
         }
     }
-    val copyToClipboard: (String) -> Unit = { text ->
-        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cb?.setPrimaryClip(ClipData.newPlainText("FolioIQ Share Link", text))
-        scope.launch { snackbarHostState.showSnackbar("Link copied to clipboard") }
+    val triggerSystemShare: (PdfDocument) -> Unit = { doc ->
+        vm.prepareDirectShare(doc) { readyDoc ->
+            val intent = vm.pdfStorageManager.createShareIntent(readyDoc.localFilePath, readyDoc.filename)
+            if (intent != null) {
+                try {
+                    context.startActivity(Intent.createChooser(intent, "Share ${readyDoc.filename}"))
+                } catch (_: ActivityNotFoundException) {
+                    scope.launch { snackbarHostState.showSnackbar("No app available to share this PDF.") }
+                }
+            } else {
+                scope.launch { snackbarHostState.showSnackbar("PDF file is not available on this device.") }
+            }
+        }
     }
 
     // Full-screen secondary routes: AI Assistant & PDF Viewer
@@ -299,10 +294,12 @@ fun FolioApp(
                 onBack = { vm.closeAiAssistant() },
                 onGenerateSummary = { detailed -> vm.generateSummary(activeAiDoc, detailed) },
                 onSendQuestion = { q -> vm.sendChatQuestion(activeAiDoc, q) },
+                onRetryLastQuestion = { vm.retryLastChatQuestion(activeAiDoc) },
                 onClearChat = { vm.clearChat(activeAiDoc) },
                 onRunCategorize = { vm.runCategorization(activeAiDoc) },
                 onAcceptCategory = { vm.acceptSuggestedCategory(activeAiDoc, it) },
-                onDismissCategory = { vm.dismissSuggestedCategory() }
+                onDismissCategory = { vm.dismissSuggestedCategory() },
+                canRetryChat = failedChatQuestion != null
             )
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -321,12 +318,15 @@ fun FolioApp(
         Box(modifier = Modifier.fillMaxSize()) {
             PdfViewerScreen(
                 doc = activeViewerDoc,
+                isCachedLocally = !activeViewerDoc.localFilePath.isNullOrBlank() &&
+                    activeViewerDoc.localFilePath in cachedLocalFiles,
                 pdfStorageManager = vm.pdfStorageManager,
                 onBack = { vm.closePdfViewer() },
                 onAskAi = { vm.openAiAssistant(activeViewerDoc) },
                 onExport = { triggerExport(activeViewerDoc) },
-                onShare = { docToShare = activeViewerDoc },
-                onInfo = { docToInfo = activeViewerDoc }
+                onShare = { triggerSystemShare(activeViewerDoc) },
+                onInfo = { docToInfo = activeViewerDoc },
+                onDownloadFromCloud = { vm.openPdfViewer(activeViewerDoc) }
             )
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -340,29 +340,16 @@ fun FolioApp(
             DocumentInfoDialog(
                 doc = doc,
                 folderName = doc.folderId?.let { fid -> folders.firstOrNull { it.id == fid }?.name },
-                localExists = vm.pdfStorageManager.fileExists(doc.localFilePath),
+                localExists = !doc.localFilePath.isNullOrBlank() && doc.localFilePath in cachedLocalFiles,
                 onDismiss = { docToInfo = null }
             )
         }
-        docToShare?.let { doc ->
-            CreateShareDialog(
-                doc = doc,
-                onDismiss = { docToShare = null },
-                onCreate = { email, perm, days ->
-                    docToShare = null
-                    vm.createShareLink(doc, email, perm, days)
-                },
-                onSystemSharePdf = {
-                    docToShare = null
-                    triggerSystemShare(doc)
-                }
-            )
-        }
-        createdShare?.let { state ->
-            CreatedShareResultDialog(
-                state = state,
-                onCopy = copyToClipboard,
-                onDismiss = { vm.dismissCreatedShare() }
+        if (cloudDownloadProgress.active) {
+            CloudDownloadDialog(
+                filename = cloudDownloadProgress.filename,
+                bytesRead = cloudDownloadProgress.bytesRead,
+                totalBytes = cloudDownloadProgress.totalBytes,
+                onCancel = { vm.cancelCloudDownload() }
             )
         }
         return
@@ -545,6 +532,8 @@ fun FolioApp(
                             documents = documents,
                             folders = folders,
                             shares = shares,
+                            cachedLocalFiles = cachedLocalFiles,
+                            liveStorageQuota = liveStorageQuota,
                             pdfStorageManager = vm.pdfStorageManager,
                             onUploadClick = { triggerUpload(null) },
                             onCreateFolderClick = { showCreateFolderDialog = true },
@@ -557,7 +546,7 @@ fun FolioApp(
                             onRename = { docToRename = it },
                             onMove = { docToMove = it },
                             onEditMetadata = { docToEditMeta = it },
-                            onShare = { docToShare = it },
+                            onShare = triggerSystemShare,
                             onExport = triggerExport,
                             onInfo = { docToInfo = it },
                             onTrash = { vm.moveToTrash(it) },
@@ -584,6 +573,7 @@ fun FolioApp(
                                 sortField = sortField,
                                 isGridView = isGridView,
                                 duplicatesOnly = duplicatesOnly,
+                                cachedLocalFiles = cachedLocalFiles,
                                 pdfStorageManager = vm.pdfStorageManager,
                                 onSearchChange = { vm.setSearchQuery(it) },
                                 onCategoryChange = { vm.setSelectedCategory(it) },
@@ -598,7 +588,7 @@ fun FolioApp(
                                 onRename = { docToRename = it },
                                 onMove = { docToMove = it },
                                 onEditMetadata = { docToEditMeta = it },
-                                onShare = { docToShare = it },
+                                onShare = triggerSystemShare,
                                 onExport = triggerExport,
                                 onInfo = { docToInfo = it },
                                 onTrash = { vm.moveToTrash(it) },
@@ -612,6 +602,7 @@ fun FolioApp(
                             folders = folders,
                             documents = documents,
                             activeFolderId = activeFolderId,
+                            cachedLocalFiles = cachedLocalFiles,
                             pdfStorageManager = vm.pdfStorageManager,
                             onSelectFolder = { vm.openFolder(it) },
                             onCreateFolder = { name, parentId, color -> vm.createFolder(name, parentId, color) },
@@ -624,7 +615,7 @@ fun FolioApp(
                             onRenameDoc = { docToRename = it },
                             onMoveDoc = { docToMove = it },
                             onEditMetadata = { docToEditMeta = it },
-                            onShareDoc = { docToShare = it },
+                            onShareDoc = triggerSystemShare,
                             onExportDoc = triggerExport,
                             onInfoDoc = { docToInfo = it },
                             onTrashDoc = { vm.moveToTrash(it) },
@@ -654,7 +645,8 @@ fun FolioApp(
                                 )
                             },
                             onOpenTrash = { vm.navigateTo(AppDestination.TRASH) },
-                            pdfStorageManager = vm.pdfStorageManager,
+                            cachedLocalFiles = cachedLocalFiles,
+                            liveStorageQuota = liveStorageQuota,
                             cloudConnectionState = cloudConnectionState,
                             isBulkSyncing = isBulkSyncing,
                             onConnectCloudSync = { vm.connectCloudSync() },
@@ -740,29 +732,8 @@ fun FolioApp(
         DocumentInfoDialog(
             doc = doc,
             folderName = doc.folderId?.let { fid -> folders.firstOrNull { it.id == fid }?.name },
-            localExists = vm.pdfStorageManager.fileExists(doc.localFilePath),
+            localExists = !doc.localFilePath.isNullOrBlank() && doc.localFilePath in cachedLocalFiles,
             onDismiss = { docToInfo = null }
-        )
-    }
-    docToShare?.let { doc ->
-        CreateShareDialog(
-            doc = doc,
-            onDismiss = { docToShare = null },
-            onCreate = { email, perm, days ->
-                docToShare = null
-                vm.createShareLink(doc, email, perm, days)
-            },
-            onSystemSharePdf = {
-                docToShare = null
-                triggerSystemShare(doc)
-            }
-        )
-    }
-    createdShare?.let { state ->
-        CreatedShareResultDialog(
-            state = state,
-            onCopy = copyToClipboard,
-            onDismiss = { vm.dismissCreatedShare() }
         )
     }
     docToPermanentDelete?.let { doc ->

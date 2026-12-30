@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,7 +46,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -53,7 +53,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
-import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.attemptAutoSignIn
 import com.example.core.onGoogleSignInClicked
@@ -79,10 +78,6 @@ fun AuthScreen(
             scope = scope
         )
     }
-
-    val previewPainter = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.img_auth_hero_1798573304629)
-    } else null
 
     Box(
         modifier = modifier
@@ -138,11 +133,9 @@ fun AuthScreen(
             Spacer(Modifier.height(24.dp))
 
             // Editorial hero illustration
-            AsyncImage(
-                model = R.drawable.img_auth_hero_1798573304629,
+            Image(
+                painter = painterResource(R.drawable.img_auth_hero_1798573304629),
                 contentDescription = stringResource(R.string.desc_auth_hero),
-                placeholder = previewPainter,
-                error = previewPainter,
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)

@@ -74,6 +74,7 @@ fun FoldersScreen(
     folders: List<Folder>,
     documents: List<PdfDocument>,
     activeFolderId: String?,
+    cachedLocalFiles: Set<String>,
     pdfStorageManager: PdfStorageManager,
     onSelectFolder: (String?) -> Unit,
     onCreateFolder: (name: String, parentFolderId: String?, colorHex: String?) -> Unit,
@@ -143,7 +144,9 @@ fun FoldersScreen(
                     shape = RoundedCornerShape(8.dp),
                     color = if (activeFolderId == null) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.clickable { onSelectFolder(null) }
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { onSelectFolder(null) }
                 ) {
                     Text(
                         text = "Root",
@@ -166,7 +169,9 @@ fun FoldersScreen(
                         shape = RoundedCornerShape(8.dp),
                         color = if (crumb.id == activeFolderId) MaterialTheme.colorScheme.primaryContainer
                         else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.clickable { onSelectFolder(crumb.id) }
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { onSelectFolder(crumb.id) }
                     ) {
                         Text(
                             text = crumb.name,
@@ -271,7 +276,8 @@ fun FoldersScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "$docCount PDF(s)" + if (subCount > 0) " · $subCount subfolder(s)" else "",
+                                    text = FormatUtils.pluralize(docCount, "PDF") +
+                                        if (subCount > 0) " · ${FormatUtils.pluralize(subCount, "subfolder")}" else "",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -321,6 +327,7 @@ fun FoldersScreen(
                         doc = doc,
                         folderName = null,
                         isDuplicate = !doc.sha256Hash.isNullOrBlank() && doc.sha256Hash in duplicateHashes,
+                        isCachedLocally = !doc.localFilePath.isNullOrBlank() && doc.localFilePath in cachedLocalFiles,
                         pdfStorageManager = pdfStorageManager,
                         onOpen = { onOpenDocument(doc) },
                         onToggleStar = { onToggleStar(doc) },
@@ -373,7 +380,7 @@ fun FoldersScreen(
                     if (containedCount == 0) {
                         "This folder has no PDFs. Any subfolders will be moved to Root."
                     } else {
-                        "This folder contains $containedCount PDF(s). Choose whether to move them safely to Root or send them to Trash."
+                        "This folder contains ${FormatUtils.pluralize(containedCount, "PDF")}. Choose whether to move them safely to Root or send them to Trash."
                     }
                 )
             },
