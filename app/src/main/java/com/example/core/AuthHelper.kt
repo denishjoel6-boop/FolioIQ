@@ -118,13 +118,32 @@ fun onGoogleSignInClicked(
                 onAuthError("Unexpected credential type received.")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val msg = e.message.orEmpty()
+            Log.w(TAG, "Google Sign-In flow cancelled or dismissed: $msg", e)
+            val isConfigError = msg.contains("28444") ||
+                msg.contains("developer console", ignoreCase = true) ||
+                msg.contains("10:") ||
+                msg.contains("12500") ||
+                msg.contains("not set up correctly", ignoreCase = true)
+            if (isConfigError) {
+                onAuthError(
+                    "Google Sign-In rejected this APK's signing fingerprint (SHA-1). " +
+                        "Add the SHA-1 from GitHub Actions Summary → Signing Info to Firebase Console."
+                )
+            } else {
+                onAuthCancelled()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign-in failed. Please try again.")
+            val raw = e.localizedMessage ?: "Sign-in failed. Please try again."
+            val friendly = if (raw.contains("28444") || raw.contains("developer console", ignoreCase = true) || raw.contains("12500")) {
+                "Google Sign-In rejected this APK's signing fingerprint (SHA-1). Add the SHA-1 from GitHub Actions Summary → Signing Info to Firebase Console. ($raw)"
+            } else {
+                raw
+            }
+            onAuthError(friendly)
         }
     }
 }
