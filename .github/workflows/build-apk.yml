@@ -41,7 +41,7 @@ jobs:
             echo "Warning: sdkmanager not found in $SDK_DIR; relying on preinstalled SDK."
           fi
 
-      - name: Restore debug keystore
+      - name: Restore debug keystore & check assets
         run: |
           if [ -f debug.keystore.base64 ]; then
             echo "Decoding debug.keystore.base64"
@@ -58,14 +58,58 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          if [ -f app/google-services.json ]; then
-            echo "Found app/google-services.json"
+          echo "=== Asset Check ==="
+          MISSING=""
+          for f in \
+            app/google-services.json \
+            app/src/main/res/drawable/img_auth_hero_1798573304629.jpg \
+            app/src/main/res/drawable/img_empty_vault_1798573302681.jpg \
+            app/src/main/res/drawable/ic_folioiq_foreground_1798573303080.jpg \
+            app/src/main/res/font/inter.ttf \
+            app/src/main/res/font/jetbrains_mono.ttf \
+            app/src/main/res/font/plus_jakarta_sans.ttf \
+            app/src/main/res/mipmap-xxxhdpi/ic_launcher.png \
+            app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png; do
+            if [ ! -f "$f" ]; then
+              echo "MISSING: $f"
+              MISSING="$MISSING\n- $f"
+            fi
+          done
+          if [ -n "$MISSING" ]; then
+            printf "### Missing Synced Assets\n%b\n" "$MISSING" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "WARNING: app/google-services.json is missing from the repository"
+            echo "All key assets present."
           fi
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+        run: |
+          set +e
+          set +o pipefail
+          gradle :app:assembleDebug --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log
+          STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$STATUS" -ne 0 ]; then
+            echo "=== ERROR SUMMARY ==="
+            ERROR_LINES="$(grep -E 'FAILURE:|What went wrong:|Execution failed|^[[:space:]]*> |^e: |ERROR:|Exception:|Caused by:|MISSING:' /tmp/gradle-build.log | tail -n 35 || true)"
+            if [ -n "$ERROR_LINES" ]; then
+              echo "$ERROR_LINES"
+              {
+                echo "### Build Debug APK Failure Summary"
+                echo '```text'
+                echo "$ERROR_LINES"
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            else
+              tail -n 40 /tmp/gradle-build.log
+              {
+                echo "### Build Debug APK Failure Tail"
+                echo '```text'
+                tail -n 40 /tmp/gradle-build.log
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit "$STATUS"
+          fi
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v6
