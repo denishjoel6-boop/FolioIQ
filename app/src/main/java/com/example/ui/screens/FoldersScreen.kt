@@ -90,6 +90,7 @@ fun FoldersScreen(
     onExportDoc: (PdfDocument) -> Unit,
     onInfoDoc: (PdfDocument) -> Unit,
     onTrashDoc: (PdfDocument) -> Unit,
+    onPermanentDeleteDoc: (PdfDocument) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeDocs = remember(documents) { documents.filter { !it.trashed } }
@@ -329,7 +330,8 @@ fun FoldersScreen(
                         onShare = { onShareDoc(doc) },
                         onExport = { onExportDoc(doc) },
                         onInfo = { onInfoDoc(doc) },
-                        onTrash = { onTrashDoc(doc) }
+                        onTrash = { onTrashDoc(doc) },
+                        onPermanentDelete = { onPermanentDeleteDoc(doc) }
                     )
                 }
             }

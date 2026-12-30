@@ -268,8 +268,9 @@ fun DocumentsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val trashedBytes = filteredDocs.sumOf { it.fileSizeBytes }
                 Text(
-                    "${filteredDocs.size} item(s) in Trash",
+                    "${filteredDocs.size} item${if (filteredDocs.size == 1) "" else "s"} in Trash · ${FormatUtils.formatFileSize(trashedBytes)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -368,7 +369,8 @@ fun DocumentsScreen(
             onDismissRequest = { confirmEmptyTrash = false },
             title = { Text("Empty Trash?") },
             text = {
-                Text("This permanently deletes all ${filteredDocs.size} PDF(s) in Trash and removes their local files. This cannot be undone.")
+                val trashedBytes = filteredDocs.sumOf { it.fileSizeBytes }
+                Text("This permanently deletes all ${filteredDocs.size} PDF(s) in Trash (${FormatUtils.formatFileSize(trashedBytes)}), frees their device storage, and removes their local files. This cannot be undone.")
             },
             confirmButton = {
                 Button(

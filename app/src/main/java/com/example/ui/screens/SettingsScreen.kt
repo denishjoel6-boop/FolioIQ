@@ -35,7 +35,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -62,6 +61,7 @@ import com.example.core.getAppCheckDebugToken
 import com.example.data.PdfDocument
 import com.example.data.ThemeMode
 import com.example.data.UserProfile
+import com.example.ui.components.SegmentedStorageMeter
 import com.example.ui.theme.MonoFontFamily
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -73,15 +73,16 @@ fun SettingsScreen(
     onThemeChange: (ThemeMode) -> Unit,
     onMaxUploadChange: (Long) -> Unit,
     onSignOut: () -> Unit,
+    onOpenTrash: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var confirmSignOut by remember { mutableStateOf(false) }
 
     val activeDocs = remember(documents) { documents.filter { !it.trashed } }
     val trashedDocs = remember(documents) { documents.filter { it.trashed } }
-    val usedBytes = remember(documents) { documents.sumOf { it.fileSizeBytes } }
+    val activeBytes = remember(activeDocs) { activeDocs.sumOf { it.fileSizeBytes } }
+    val trashedBytes = remember(trashedDocs) { trashedDocs.sumOf { it.fileSizeBytes } }
     val quotaBytes = (profile?.storageQuotaBytes ?: 104_857_600L).coerceAtLeast(1L)
-    val usageFraction = (usedBytes.toFloat() / quotaBytes.toFloat()).coerceIn(0f, 1f)
     val currentMaxMb = profile?.maxUploadMb ?: 25L
 
     LazyColumn(
@@ -207,31 +208,13 @@ fun SettingsScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("Storage & Uploads", style = MaterialTheme.typography.titleMedium)
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "${activeDocs.size} active · ${trashedDocs.size} in Trash",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "${FormatUtils.formatFileSize(usedBytes)} / ${FormatUtils.formatFileSize(quotaBytes)}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily),
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = { usageFraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                    SegmentedStorageMeter(
+                        activeBytes = activeBytes,
+                        trashedBytes = trashedBytes,
+                        trashedCount = trashedDocs.size,
+                        quotaBytes = quotaBytes,
+                        subtitlePrefix = "${activeDocs.size} active · ${trashedDocs.size} in Trash",
+                        onOpenTrash = onOpenTrash
                     )
                     Spacer(Modifier.height(4.dp))
                     Text("Maximum upload size per PDF", style = MaterialTheme.typography.labelLarge)

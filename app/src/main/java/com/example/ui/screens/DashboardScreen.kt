@@ -33,7 +33,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -62,6 +61,7 @@ import com.example.data.UserProfile
 import com.example.ui.components.DocumentListCard
 import com.example.ui.components.EmptyVaultState
 import com.example.ui.components.PdfThumbnail
+import com.example.ui.components.SegmentedStorageMeter
 import com.example.ui.components.parseHexColor
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.StarAmber
@@ -89,12 +89,14 @@ fun DashboardScreen(
     onExport: (PdfDocument) -> Unit,
     onInfo: (PdfDocument) -> Unit,
     onTrash: (PdfDocument) -> Unit,
+    onPermanentDelete: (PdfDocument) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeDocs = remember(documents) { documents.filter { !it.trashed } }
-    val totalBytes = remember(documents) { documents.sumOf { it.fileSizeBytes } }
+    val trashedDocs = remember(documents) { documents.filter { it.trashed } }
+    val activeBytes = remember(activeDocs) { activeDocs.sumOf { it.fileSizeBytes } }
+    val trashedBytes = remember(trashedDocs) { trashedDocs.sumOf { it.fileSizeBytes } }
     val quotaBytes = (profile?.storageQuotaBytes ?: 104_857_600L).coerceAtLeast(1L)
-    val usageFraction = (totalBytes.toFloat() / quotaBytes.toFloat()).coerceIn(0f, 1f)
     val starredCount = remember(activeDocs) { activeDocs.count { it.starred } }
     val activeShareCount = remember(shares) { shares.count { !it.revoked } }
     val recentlyOpened = remember(activeDocs) {
@@ -154,7 +156,7 @@ fun DashboardScreen(
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "${activeDocs.size} PDFs · ${folders.size} folders · AI ready",
+                                    text = "${activeDocs.size} PDF${if (activeDocs.size == 1) "" else "s"} · ${folders.size} folder${if (folders.size == 1) "" else "s"} · AI ready",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.86f)
                                 )
@@ -270,49 +272,20 @@ fun DashboardScreen(
                     )
                 }
 
-                // Storage Indicator Card
+                // Segmented Storage Indicator Card (Active vs. Trash)
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Vault storage used",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "${FormatUtils.formatFileSize(totalBytes)} / ${FormatUtils.formatFileSize(quotaBytes)}",
-                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily),
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        LinearProgressIndicator(
-                            progress = { usageFraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "${(usageFraction * 100).toInt()}% of workspace quota · PDFs stored privately on device with cloud-synced metadata",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    SegmentedStorageMeter(
+                        activeBytes = activeBytes,
+                        trashedBytes = trashedBytes,
+                        trashedCount = trashedDocs.size,
+                        quotaBytes = quotaBytes,
+                        onOpenTrash = { onNavigate(AppDestination.TRASH) },
+                        modifier = Modifier.padding(14.dp)
+                    )
                 }
             }
         }
@@ -471,7 +444,8 @@ fun DashboardScreen(
                     onShare = { onShare(doc) },
                     onExport = { onExport(doc) },
                     onInfo = { onInfo(doc) },
-                    onTrash = { onTrash(doc) }
+                    onTrash = { onTrash(doc) },
+                    onPermanentDelete = { onPermanentDelete(doc) }
                 )
             }
         }

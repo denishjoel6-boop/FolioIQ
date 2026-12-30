@@ -57,8 +57,10 @@ import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.PermanentDrawerSheet
 import androidx.compose.material3.PermanentNavigationDrawer
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -96,6 +98,7 @@ import com.example.data.PdfDocument
 import com.example.data.ThemeMode
 import com.example.data.ThemePreferences
 import com.example.data.UiState
+import com.example.ui.components.ConfirmPermanentDeleteDialog
 import com.example.ui.components.CreateShareDialog
 import com.example.ui.components.CreatedShareResultDialog
 import com.example.ui.components.DocumentInfoDialog
@@ -176,7 +179,17 @@ fun FolioApp(
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(vm) {
-        vm.snackbars.collect { msg -> snackbarHostState.showSnackbar(msg) }
+        vm.snackbars.collect { msg ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = msg.text,
+                actionLabel = msg.actionLabel,
+                duration = if (msg.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                msg.onAction?.invoke()
+            }
+        }
     }
 
     val profile = (profileState as? UiState.Success)?.data
@@ -218,6 +231,7 @@ fun FolioApp(
     var docToEditMeta by remember { mutableStateOf<PdfDocument?>(null) }
     var docToInfo by remember { mutableStateOf<PdfDocument?>(null) }
     var docToShare by remember { mutableStateOf<PdfDocument?>(null) }
+    var docToPermanentDelete by remember { mutableStateOf<PdfDocument?>(null) }
 
     val triggerUpload: (String?) -> Unit = { folderId ->
         uploadTargetFolderId = folderId
@@ -520,7 +534,8 @@ fun FolioApp(
                             onShare = { docToShare = it },
                             onExport = triggerExport,
                             onInfo = { docToInfo = it },
-                            onTrash = { vm.moveToTrash(it) }
+                            onTrash = { vm.moveToTrash(it) },
+                            onPermanentDelete = { docToPermanentDelete = it }
                         )
 
                         AppDestination.MY_DOCUMENTS,
@@ -561,7 +576,7 @@ fun FolioApp(
                                 onInfo = { docToInfo = it },
                                 onTrash = { vm.moveToTrash(it) },
                                 onRestore = { vm.restoreFromTrash(it) },
-                                onPermanentDelete = { vm.permanentlyDelete(it) }
+                                onPermanentDelete = { docToPermanentDelete = it }
                             )
                         }
 
@@ -584,7 +599,8 @@ fun FolioApp(
                             onShareDoc = { docToShare = it },
                             onExportDoc = triggerExport,
                             onInfoDoc = { docToInfo = it },
-                            onTrashDoc = { vm.moveToTrash(it) }
+                            onTrashDoc = { vm.moveToTrash(it) },
+                            onPermanentDeleteDoc = { docToPermanentDelete = it }
                         )
 
                         AppDestination.SHARED -> SharedScreen(
@@ -606,7 +622,8 @@ fun FolioApp(
                                     scope = scope,
                                     onSignOutComplete = onSignOutComplete
                                 )
-                            }
+                            },
+                            onOpenTrash = { vm.navigateTo(AppDestination.TRASH) }
                         )
                     }
                 }
@@ -710,6 +727,16 @@ fun FolioApp(
             state = state,
             onCopy = copyToClipboard,
             onDismiss = { vm.dismissCreatedShare() }
+        )
+    }
+    docToPermanentDelete?.let { doc ->
+        ConfirmPermanentDeleteDialog(
+            doc = doc,
+            onDismiss = { docToPermanentDelete = null },
+            onConfirm = {
+                docToPermanentDelete = null
+                vm.permanentlyDelete(doc)
+            }
         )
     }
 }

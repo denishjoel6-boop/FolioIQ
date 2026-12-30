@@ -1,7 +1,11 @@
 package com.example.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -69,6 +73,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -553,7 +559,7 @@ private fun DocumentOverflowMenu(
                 onClick = { onDismiss(); onRestore() }
             )
             DropdownMenuItem(
-                text = { Text("Delete forever", color = MaterialTheme.colorScheme.error) },
+                text = { Text("Delete permanently", color = MaterialTheme.colorScheme.error) },
                 leadingIcon = {
                     Icon(
                         Icons.Filled.DeleteForever,
@@ -608,15 +614,25 @@ private fun DocumentOverflowMenu(
             )
             HorizontalDivider()
             DropdownMenuItem(
-                text = { Text("Move to Trash", color = MaterialTheme.colorScheme.error) },
+                text = { Text("Move to Trash") },
                 leadingIcon = {
                     Icon(
                         Icons.Filled.DeleteOutline,
+                        contentDescription = null
+                    )
+                },
+                onClick = { onDismiss(); onTrash() }
+            )
+            DropdownMenuItem(
+                text = { Text("Delete permanently", color = MaterialTheme.colorScheme.error) },
+                leadingIcon = {
+                    Icon(
+                        Icons.Filled.DeleteForever,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.error
                     )
                 },
-                onClick = { onDismiss(); onTrash() }
+                onClick = { onDismiss(); onPermanentDelete() }
             )
         }
     }
@@ -1007,6 +1023,212 @@ fun CreatedShareResultDialog(
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
         }
     )
+}
+
+@Composable
+fun ConfirmPermanentDeleteDialog(
+    doc: PdfDocument,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val sizeLabel = FormatUtils.formatFileSize(doc.fileSizeBytes)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.DeleteForever,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error
+            )
+        },
+        title = { Text("Delete permanently?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "'${doc.filename}' will be removed permanently along with its local PDF file, saved AI summaries, and chat history.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = "Frees $sizeLabel immediately. This cannot be undone.",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.testTag("confirm_permanent_delete_button")
+            ) {
+                Text("Delete permanently")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SegmentedStorageMeter(
+    activeBytes: Long,
+    trashedBytes: Long,
+    trashedCount: Int,
+    quotaBytes: Long,
+    title: String = "Vault storage used",
+    subtitlePrefix: String? = null,
+    onOpenTrash: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val safeQuota = quotaBytes.coerceAtLeast(1L)
+    val safeActive = activeBytes.coerceAtLeast(0L)
+    val safeTrashed = trashedBytes.coerceAtLeast(0L)
+    val totalUsed = safeActive + safeTrashed
+    val freeBytes = (safeQuota - totalUsed).coerceAtLeast(0L)
+
+    val rawActiveFraction = (safeActive.toFloat() / safeQuota.toFloat()).coerceIn(0f, 1f)
+    val rawTrashedFraction = (safeTrashed.toFloat() / safeQuota.toFloat()).coerceIn(0f, (1f - rawActiveFraction).coerceAtLeast(0f))
+    val usedPercent = ((totalUsed.toFloat() / safeQuota.toFloat()) * 100f).toInt().coerceIn(0, 100)
+
+    val activeFraction by animateFloatAsState(
+        targetValue = rawActiveFraction,
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "active_storage_fraction"
+    )
+    val trashedFraction by animateFloatAsState(
+        targetValue = rawTrashedFraction,
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "trashed_storage_fraction"
+    )
+
+    val activeColor = MaterialTheme.colorScheme.primary
+    val trashColor = MaterialTheme.colorScheme.error
+    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = subtitlePrefix ?: title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "${FormatUtils.formatFileSize(totalUsed)} / ${FormatUtils.formatFileSize(safeQuota)}",
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily),
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1
+            )
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(6.dp))
+        ) {
+            drawRect(color = trackColor, size = size)
+            val activeWidth = (size.width * activeFraction).coerceIn(0f, size.width)
+            if (activeWidth > 0f) {
+                drawRect(
+                    color = activeColor,
+                    topLeft = Offset.Zero,
+                    size = Size(width = activeWidth, height = size.height)
+                )
+            }
+            val trashedWidth = (size.width * trashedFraction).coerceIn(0f, size.width - activeWidth)
+            if (trashedWidth > 0f) {
+                drawRect(
+                    color = trashColor,
+                    topLeft = Offset(x = activeWidth, y = 0f),
+                    size = Size(width = trashedWidth, height = size.height)
+                )
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            StorageLegendItem(
+                color = activeColor,
+                label = "Active · ${FormatUtils.formatFileSize(safeActive)}"
+            )
+            StorageLegendItem(
+                color = if (trashedCount > 0 || safeTrashed > 0L) trashColor else trackColor,
+                label = if (trashedCount > 0) {
+                    "Trash · ${FormatUtils.formatFileSize(safeTrashed)} ($trashedCount)"
+                } else {
+                    "Trash · 0 B"
+                },
+                emphasize = trashedCount > 0 || safeTrashed > 0L
+            )
+            StorageLegendItem(
+                color = trackColor,
+                label = "Free · ${FormatUtils.formatFileSize(freeBytes)}"
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (trashedCount > 0) {
+                    "$usedPercent% used · Empty Trash to reclaim ${FormatUtils.formatFileSize(safeTrashed)}"
+                } else {
+                    "$usedPercent% of workspace quota · PDFs stored on device"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            if (trashedCount > 0 && onOpenTrash != null) {
+                TextButton(
+                    onClick = onOpenTrash,
+                    modifier = Modifier.testTag("storage_open_trash_button")
+                ) {
+                    Text("Open Trash")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageLegendItem(
+    color: Color,
+    label: String,
+    emphasize: Boolean = false
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+            color = if (emphasize) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+    }
 }
 
 fun parseHexColor(hex: String?, fallback: Color): Color {

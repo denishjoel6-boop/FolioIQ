@@ -67,6 +67,12 @@ data class CreatedShareDialogState(
     val expiresLabel: String
 )
 
+data class SnackbarMessage(
+    val text: String,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null
+)
+
 private const val TAG = "FolioViewModel"
 private const val STOP_TIMEOUT_MS = 5_000L
 
@@ -124,8 +130,14 @@ class FolioViewModel(
     private val _createdShare = MutableStateFlow<CreatedShareDialogState?>(null)
     val createdShare: StateFlow<CreatedShareDialogState?> = _createdShare.asStateFlow()
 
-    private val _snackbars = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val snackbars: SharedFlow<String> = _snackbars.asSharedFlow()
+    private val _snackbars = MutableSharedFlow<SnackbarMessage>(extraBufferCapacity = 8)
+    val snackbars: SharedFlow<SnackbarMessage> = _snackbars.asSharedFlow()
+
+    private val deletingDocIds = mutableSetOf<String>()
+
+    private fun emitSnackbar(text: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
+        _snackbars.tryEmit(SnackbarMessage(text = text, actionLabel = actionLabel, onAction = onAction))
+    }
 
     private var uploadJob: Job? = null
     private var summaryJob: Job? = null
@@ -290,13 +302,13 @@ class FolioViewModel(
             _uploadProgress.value = UploadProgress(active = false)
             when {
                 successCount > 0 && duplicateCount > 0 && errors.isEmpty() ->
-                    _snackbars.tryEmit("Uploaded $successCount PDF(s) · $duplicateCount duplicate detected")
+                    emitSnackbar("Uploaded $successCount PDF(s) · $duplicateCount duplicate detected")
                 successCount > 0 && errors.isEmpty() ->
-                    _snackbars.tryEmit("Uploaded $successCount PDF${if (successCount == 1) "" else "s"} successfully")
+                    emitSnackbar("Uploaded $successCount PDF${if (successCount == 1) "" else "s"} successfully")
                 successCount > 0 ->
-                    _snackbars.tryEmit("Uploaded $successCount PDF(s); ${errors.size} failed: ${errors.first()}")
+                    emitSnackbar("Uploaded $successCount PDF(s); ${errors.size} failed: ${errors.first()}")
                 errors.isNotEmpty() ->
-                    _snackbars.tryEmit(errors.first())
+                    emitSnackbar(errors.first())
             }
         }
     }
@@ -305,7 +317,7 @@ class FolioViewModel(
         uploadJob?.cancel()
         uploadJob = null
         _uploadProgress.value = UploadProgress(active = false)
-        _snackbars.tryEmit("Upload cancelled")
+        emitSnackbar("Upload cancelled")
     }
 
     // --- Folder Actions ---
@@ -313,8 +325,8 @@ class FolioViewModel(
     fun createFolder(name: String, parentFolderId: String?, colorHex: String?) {
         viewModelScope.launch {
             repository.createFolder(name, parentFolderId, colorHex).fold(
-                onSuccess = { _snackbars.tryEmit("Folder created") },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not create folder")) }
+                onSuccess = { emitSnackbar("Folder created") },
+                onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not create folder")) }
             )
         }
     }
@@ -322,8 +334,8 @@ class FolioViewModel(
     fun renameFolder(folderId: String, newName: String) {
         viewModelScope.launch {
             repository.renameFolder(folderId, newName).fold(
-                onSuccess = { _snackbars.tryEmit("Folder renamed") },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not rename folder")) }
+                onSuccess = { emitSnackbar("Folder renamed") },
+                onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not rename folder")) }
             )
         }
     }
@@ -338,9 +350,9 @@ class FolioViewModel(
                 onSuccess = {
                     if (_activeFolderId.value == folder.id) _activeFolderId.value = folder.parentFolderId
                     val action = if (moveDocsToTrash) "moved to Trash" else "moved to root"
-                    _snackbars.tryEmit("Folder deleted · ${containedDocs.size} file(s) $action")
+                    emitSnackbar("Folder deleted · ${containedDocs.size} file(s) $action")
                 },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not delete folder")) }
+                onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not delete folder")) }
             )
         }
     }
@@ -351,8 +363,8 @@ class FolioViewModel(
         val safeName = FormatUtils.sanitizePdfFilename(newName)
         viewModelScope.launch {
             repository.renameDocument(doc.id, safeName).fold(
-                onSuccess = { _snackbars.tryEmit("Renamed to $safeName") },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not rename file")) }
+                onSuccess = { emitSnackbar("Renamed to $safeName") },
+                onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not rename file")) }
             )
         }
     }
@@ -360,8 +372,8 @@ class FolioViewModel(
     fun moveDocument(doc: PdfDocument, targetFolderId: String?) {
         viewModelScope.launch {
             repository.moveDocumentToFolder(doc.id, targetFolderId).fold(
-                onSuccess = { _snackbars.tryEmit("Document moved") },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not move document")) }
+                onSuccess = { emitSnackbar("Document moved") },
+                onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not move document")) }
             )
         }
     }
@@ -369,8 +381,8 @@ class FolioViewModel(
     fun updateDocumentMetadata(doc: PdfDocument, description: String?, tags: List<String>, category: String?) {
         viewModelScope.launch {
             repository.updateDocumentMetadata(doc.id, description, tags, category).fold(
-                onSuccess = { _snackbars.tryEmit("Details updated") },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not save details")) }
+                onSuccess = { emitSnackbar("Details updated") },
+                onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not save details")) }
             )
         }
     }
@@ -379,9 +391,9 @@ class FolioViewModel(
         viewModelScope.launch {
             repository.toggleStarred(doc.id, !doc.starred).fold(
                 onSuccess = {
-                    _snackbars.tryEmit(if (!doc.starred) "Added to Starred" else "Removed from Starred")
+                    emitSnackbar(if (!doc.starred) "Added to Starred" else "Removed from Starred")
                 },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not update favorite")) }
+                onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not update favorite")) }
             )
         }
     }
@@ -391,9 +403,13 @@ class FolioViewModel(
             repository.moveToTrash(doc.id).fold(
                 onSuccess = {
                     if (_viewerDocId.value == doc.id) _viewerDocId.value = null
-                    _snackbars.tryEmit("Moved '${doc.filename}' to Trash")
+                    emitSnackbar(
+                        text = "Moved '${doc.filename}' to Trash",
+                        actionLabel = "Undo",
+                        onAction = { restoreFromTrash(doc) }
+                    )
                 },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not move to Trash")) }
+                onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not move to Trash")) }
             )
         }
     }
@@ -401,21 +417,30 @@ class FolioViewModel(
     fun restoreFromTrash(doc: PdfDocument) {
         viewModelScope.launch {
             repository.restoreFromTrash(doc.id).fold(
-                onSuccess = { _snackbars.tryEmit("Restored '${doc.filename}'") },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not restore document")) }
+                onSuccess = { emitSnackbar("Restored '${doc.filename}'") },
+                onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not restore document")) }
             )
         }
     }
 
     fun permanentlyDelete(doc: PdfDocument) {
+        if (!deletingDocIds.add(doc.id)) return
         viewModelScope.launch {
-            repository.permanentlyDeleteDocument(doc.id).fold(
-                onSuccess = {
-                    pdfStorageManager.deleteLocalFile(doc.localFilePath)
-                    _snackbars.tryEmit("Permanently deleted '${doc.filename}'")
-                },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not delete document")) }
-            )
+            try {
+                repository.permanentlyDeleteDocument(doc.id).fold(
+                    onSuccess = {
+                        pdfStorageManager.deleteLocalFile(doc.localFilePath)
+                        if (_viewerDocId.value == doc.id) _viewerDocId.value = null
+                        if (_aiDocId.value == doc.id) _aiDocId.value = null
+                        emitSnackbar(
+                            "Permanently deleted '${doc.filename}' · Freed ${FormatUtils.formatFileSize(doc.fileSizeBytes)}"
+                        )
+                    },
+                    onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not delete document")) }
+                )
+            } finally {
+                deletingDocIds.remove(doc.id)
+            }
         }
     }
 
@@ -424,21 +449,35 @@ class FolioViewModel(
         if (trashed.isEmpty()) return
         viewModelScope.launch {
             var count = 0
+            var freedBytes = 0L
             trashed.forEach { doc ->
-                if (repository.permanentlyDeleteDocument(doc.id).isSuccess) {
-                    pdfStorageManager.deleteLocalFile(doc.localFilePath)
-                    count++
+                if (deletingDocIds.add(doc.id)) {
+                    try {
+                        if (repository.permanentlyDeleteDocument(doc.id).isSuccess) {
+                            pdfStorageManager.deleteLocalFile(doc.localFilePath)
+                            if (_viewerDocId.value == doc.id) _viewerDocId.value = null
+                            if (_aiDocId.value == doc.id) _aiDocId.value = null
+                            count++
+                            freedBytes += doc.fileSizeBytes.coerceAtLeast(0L)
+                        }
+                    } finally {
+                        deletingDocIds.remove(doc.id)
+                    }
                 }
             }
-            _snackbars.tryEmit("Permanently deleted $count file(s)")
+            if (count > 0) {
+                emitSnackbar("Permanently deleted $count file(s) · Freed ${FormatUtils.formatFileSize(freedBytes)}")
+            } else {
+                emitSnackbar("Could not empty Trash. Please try again.")
+            }
         }
     }
 
     fun exportPdf(doc: PdfDocument, destinationUri: Uri) {
         viewModelScope.launch {
             pdfStorageManager.exportPdfToUri(doc.localFilePath, destinationUri).fold(
-                onSuccess = { _snackbars.tryEmit("Exported '${doc.filename}'") },
-                onFailure = { _snackbars.tryEmit(it.localizedMessage ?: "Export failed") }
+                onSuccess = { emitSnackbar("Exported '${doc.filename}'") },
+                onFailure = { emitSnackbar(it.localizedMessage ?: "Export failed") }
             )
         }
     }
@@ -469,7 +508,7 @@ class FolioViewModel(
                         expiresLabel = expiresLabel
                     )
                 },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not create share link")) }
+                onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not create share link")) }
             )
         }
     }
@@ -481,8 +520,8 @@ class FolioViewModel(
     fun revokeShare(share: DocumentShare) {
         viewModelScope.launch {
             repository.revokeShare(share.id).fold(
-                onSuccess = { _snackbars.tryEmit("Share access revoked") },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not revoke link")) }
+                onSuccess = { emitSnackbar("Share access revoked") },
+                onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not revoke link")) }
             )
         }
     }
@@ -490,8 +529,8 @@ class FolioViewModel(
     fun deleteShare(share: DocumentShare) {
         viewModelScope.launch {
             repository.deleteShare(share.id).fold(
-                onSuccess = { _snackbars.tryEmit("Share record removed") },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not remove share")) }
+                onSuccess = { emitSnackbar("Share record removed") },
+                onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not remove share")) }
             )
         }
     }
@@ -569,8 +608,8 @@ class FolioViewModel(
         _chatStreamState.value = AiStreamState.Idle
         viewModelScope.launch {
             repository.clearChatHistory(doc.id).fold(
-                onSuccess = { _snackbars.tryEmit("Conversation cleared") },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not clear chat")) }
+                onSuccess = { emitSnackbar("Conversation cleared") },
+                onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not clear chat")) }
             )
         }
     }
@@ -608,9 +647,9 @@ class FolioViewModel(
             repository.updateDocumentMetadata(doc.id, doc.description, mergedTags, suggestion.category).fold(
                 onSuccess = {
                     _categoryState.value = UiState.Success(null)
-                    _snackbars.tryEmit("Applied '${suggestion.category}' and ${suggestion.suggestedTags.size} tags")
+                    emitSnackbar("Applied '${suggestion.category}' and ${suggestion.suggestedTags.size} tags")
                 },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not apply category")) }
+                onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not apply category")) }
             )
         }
     }
@@ -631,8 +670,8 @@ class FolioViewModel(
     fun setMaxUploadMb(mb: Long) {
         viewModelScope.launch {
             repository.updateProfilePreferences(maxUploadMb = mb).fold(
-                onSuccess = { _snackbars.tryEmit("Max upload size set to $mb MB") },
-                onFailure = { _snackbars.tryEmit(friendlyFirestoreMessage(it, "Could not save setting")) }
+                onSuccess = { emitSnackbar("Max upload size set to $mb MB") },
+                onFailure = { emitSnackbar(friendlyFirestoreMessage(it, "Could not save setting")) }
             )
         }
     }
