@@ -47,12 +47,15 @@ jobs:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            KEYSTORE_SOURCE="GitHub secret (DEBUG_KEYSTORE_BASE64)"
             echo "Decoding DEBUG_KEYSTORE_BASE64 secret"
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > debug.keystore
           elif [ -f debug.keystore.base64 ]; then
+            KEYSTORE_SOURCE="Repository file (debug.keystore.base64)"
             echo "Decoding debug.keystore.base64"
             tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
           else
+            KEYSTORE_SOURCE="Temporary generated keystore (add SHA-1 below to Firebase if Google Sign-In fails)"
             echo "Generating temporary debug keystore"
             keytool -genkeypair -v \
               -keystore debug.keystore \
@@ -64,6 +67,16 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          FINGERPRINTS="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep -E 'SHA1:|SHA256:' | sed 's/^[[:space:]]*//' || true)"
+          {
+            echo "### Signing Info"
+            echo "- Source: $KEYSTORE_SOURCE"
+            if [ -n "$FINGERPRINTS" ]; then
+              echo '```text'
+              echo "$FINGERPRINTS"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
           if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
             echo "Writing app/google-services.json from GOOGLE_SERVICES_JSON secret"
             printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
